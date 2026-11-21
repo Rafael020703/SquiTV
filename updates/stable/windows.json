@@ -3,7 +3,7 @@
   "productId": "squi-tv",
   "channel": "stable",
   "platform": "windows",
-  "versionName": "1.29.0",
-  "releaseTag": "v1.29",
-  "manifestSha256": "e3bbf91e5dd5bcfa4094a9ef84cd0591e320b16e321e2f9b446c4d83556e52b9"
+  "versionName": "1.30.0",
+  "releaseTag": "v1.30",
+  "manifestSha256": "75eeb8df58550d85eee714ab8f35327c03bc28c0a036b9c61f1a811bb49db1fd"
 }
