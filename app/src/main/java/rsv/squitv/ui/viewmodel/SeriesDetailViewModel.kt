@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 
 @HiltViewModel
 class SeriesDetailViewModel @Inject constructor(
@@ -31,6 +32,10 @@ class SeriesDetailViewModel @Inject constructor(
 
     private val _selectedSeason = MutableStateFlow<Int?>(null)
     val selectedSeason: StateFlow<Int?> = _selectedSeason
+    private val _resumeEpisode = MutableStateFlow<Int?>(null)
+    val resumeEpisode: StateFlow<Int?> = _resumeEpisode
+    private val _resumeEpisodeUnavailable = MutableStateFlow(false)
+    val resumeEpisodeUnavailable: StateFlow<Boolean> = _resumeEpisodeUnavailable
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
@@ -49,17 +54,19 @@ class SeriesDetailViewModel @Inject constructor(
                     var targetSeason: Int? = null
                     try {
                         val allProgress = userRepository.getAllWatchProgressFlow().first()
-                        val seriesProgress = allProgress.filter { wp ->
-                            (wp.seriesId == seriesId || episodes.values.flatten().any { it.streamId == wp.streamId }) &&
+                        val seasonByEpisode = episodes.flatMap { (season, rows) ->
+                            rows.map { it.streamId to season }
+                        }.toMap()
+                        val latest = allProgress.filter { wp ->
+                            wp.type.equals("series", ignoreCase = true) &&
+                            (wp.seriesId == seriesId || wp.streamId in seasonByEpisode) &&
                             rsv.squitv.domain.usecase.WatchProgressUtils.isPendingWatchProgress(wp.position, wp.duration)
-                        }.sortedByDescending { it.lastWatched }
-
-                        val latestEpisodeWp = seriesProgress.firstOrNull()
-                        if (latestEpisodeWp != null) {
-                            targetSeason = seasonsList.firstOrNull { season ->
-                                episodes[season.seasonNumber]?.any { it.streamId == latestEpisodeWp.streamId } == true
-                            }?.seasonNumber
-                        }
+                        }.maxByOrNull { it.lastWatched }
+                        targetSeason = latest?.streamId?.let(seasonByEpisode::get)
+                        _resumeEpisode.value = latest?.streamId?.takeIf { targetSeason != null }
+                        _resumeEpisodeUnavailable.value = latest != null && targetSeason == null
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {}
 
                     if (targetSeason == null) {
@@ -79,6 +86,8 @@ class SeriesDetailViewModel @Inject constructor(
 
                     _selectedSeason.value = targetSeason
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {

@@ -20,6 +20,7 @@ object AccountPilot {
     private const val PROVIDER = "https://u123.life"
     private const val SELECT_URL = "https://squitv.rafael020703.shop/api/iptv/select"
     private const val NATIVE_LOGIN_URL = "https://squitv.rafael020703.shop/api/iptv/native-login"
+    internal const val SESSION_URL = "https://squitv.rafael020703.shop/api/sync/session"
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(10, TimeUnit.SECONDS).build()
     val verificationPage = "$ISSUER/device"
@@ -55,6 +56,7 @@ object AccountPilot {
 
     suspend fun begin(): Authorization {
         val (status, body) = request("auth/device", "scope" to "openid profile")
+        if (status in 500..599) throw LoginRejected(LoginFailure.UNAVAILABLE)
         if (status != 200) throw IOException("Conta Squi TV indisponível (HTTP $status).")
         val code = body.value("user_code")?.takeIf { it.matches(Regex("[A-Za-z0-9-]{4,32}")) }
             ?: throw IOException("Código inválido.")
@@ -75,6 +77,7 @@ object AccountPilot {
             val (status, body) = request("token",
                 "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
                 "device_code" to authorization.deviceCode)
+            if (status in 500..599) throw LoginRejected(LoginFailure.UNAVAILABLE)
             if (status == 200) {
                 val accessToken = body.value("access_token")?.takeIf { it.isNotBlank() && it.length <= 8192 }
                     ?: throw IOException("Autorização inválida.")
@@ -96,6 +99,7 @@ object AccountPilot {
             put("password", password)
         }
         val request = Request.Builder().url(NATIVE_LOGIN_URL)
+            .header("X-SquiTV-Renewable-Session", "1")
             .header("X-SquiTV-Select-Link", "2")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
@@ -104,6 +108,7 @@ object AccountPilot {
 
     private suspend fun loadLinkedLogin(accessToken: String): LoginResult {
         val request = Request.Builder().url(LINK_URL)
+            .header("X-SquiTV-Renewable-Session", "1")
             .header("X-SquiTV-Select-Link", "2")
             .header("Authorization", "Bearer " + accessToken)
             .header("Cache-Control", "no-store")
@@ -115,6 +120,7 @@ object AccountPilot {
         require(selection.choices.any { it.slot == slot })
         val url = SELECT_URL.toHttpUrl().newBuilder().addQueryParameter("slot", slot.toString()).build()
         val request = Request.Builder().url(url)
+            .header("X-SquiTV-Renewable-Session", "1")
             .header("Authorization", "SquiLink " + selection.token)
             .header("Cache-Control", "no-store")
             .build()
@@ -150,7 +156,7 @@ object AccountPilot {
         when (status) {
             401 -> throw LoginRejected(LoginFailure.INVALID_CREDENTIALS)
             429 -> throw LoginRejected(LoginFailure.TOO_MANY_ATTEMPTS)
-            503 -> throw LoginRejected(LoginFailure.UNAVAILABLE)
+            in 500..599 -> throw LoginRejected(LoginFailure.UNAVAILABLE)
             404 -> throw LoginRejected(LoginFailure.NO_IPTV_LINK)
         }
         if (status != 200) throw IOException("Não foi possível carregar o vínculo IPTV (HTTP $status).")
@@ -162,7 +168,8 @@ object AccountPilot {
         val displayName = body.value("displayName")?.takeIf { it.isNotBlank() && it.length <= 255 }
         val token = body.value("syncToken")?.takeIf { it.length in 30..512 }
         val scope = body.value("syncScope")?.takeIf { it.matches(Regex("[a-f0-9-]{36}")) }
-        val favoriteClient = if (token != null && scope != null) FavoriteCloudClient(token, scope) else null
+        val sessionKey = body.value("sessionKey")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) }
+        val favoriteClient = if (token != null && scope != null) FavoriteCloudClient(token, scope, sessionKey = sessionKey) else null
         return LinkedLogin(username, password, provider, slot, displayName, favoriteClient)
     }
 
@@ -180,7 +187,7 @@ object AccountPilot {
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(IOException("Não foi possível acessar a Conta Squi TV."))
+                    continuation.resumeWithException(LoginRejected(LoginFailure.UNAVAILABLE))
                 }
 
                 override fun onResponse(call: Call, response: Response) {

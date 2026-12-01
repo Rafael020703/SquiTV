@@ -59,6 +59,15 @@ private fun profilePhoto(avatar: String?): androidx.compose.ui.graphics.ImageBit
     }
 }
 
+private fun decodeProfilePhoto(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? {
+    val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outWidth !in 1..1080 || options.outHeight !in 1..1080) return null
+    options.inJustDecodeBounds = false
+    options.inSampleSize = if (options.outWidth >= 720) 2 else 1
+    return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}
+
 @UnstableApi
 @Composable
 fun DashboardScreen(
@@ -86,11 +95,7 @@ fun DashboardScreen(
             try {
                 val photo = viewModel.activePortalProfilePhoto(profile) ?: return@produceState
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(photo, 0, photo.size, bounds)
-                    if (bounds.outWidth != 1080 || bounds.outHeight != 1080) return@withContext null
-                    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                    android.graphics.BitmapFactory.decodeByteArray(photo, 0, photo.size, options)?.asImageBitmap()
+                    decodeProfilePhoto(photo)
                 }
             } catch (failure: kotlinx.coroutines.CancellationException) {
                 throw failure
@@ -173,7 +178,12 @@ fun DashboardScreen(
             onEdit = { id -> editProfile = available.firstOrNull { it.id == id }; editingProfile = true; showProfiles = false },
             onCreate = { editProfile = null; editingProfile = true; showProfiles = false },
             onDismiss = { showProfiles = false },
-            photo = { profilePhoto(it) },
+            photo = { entry ->
+                val cloud = portalProfiles.firstOrNull { it.first.id == entry.id }?.second
+                val original = if (entry.id == activeProfile?.id) activePhoto else null
+                original ?: rsv.squitv.core.ui.components.remoteProfilePhoto(cloudSession?.client, cloud, ::decodeProfilePhoto)
+                    ?: profilePhoto(entry.avatar)
+            },
         )
     }
     if (editingProfile) {

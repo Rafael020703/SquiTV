@@ -31,7 +31,8 @@ internal data class CatalogBrowse(val categories: List<LiveCategory> = emptyList
 internal data class CatalogDetail(val kind: CatalogKind, val item: CatalogItem,
     val movie: XtreamVodInfo? = null, val series: XtreamSeriesInfo? = null,
     val loading: Boolean = true, val error: String? = null, val lastPlayedSeason: Int? = null,
-    val lastPlayedEpisodeId: String? = null, val related: List<CatalogItem> = emptyList(), val relatedError: String? = null)
+    val lastPlayedEpisodeId: String? = null, val related: List<CatalogItem> = emptyList(), val relatedError: String? = null,
+    val focusResume: Boolean = false)
 internal data class VodSession(val id: Int, val title: String, val extension: String?, val series: Boolean,
     val cover: String?, val episodes: List<XtreamEpisode> = emptyList(), val episodeIndex: Int = -1,
     val catalogId: Int = id, val catalogTitle: String = title, val catalogCover: String? = cover,
@@ -91,6 +92,7 @@ internal class OnDemandController(private val client: XtreamClient, private val 
     }
 
     fun clearCache() {
+        client.clearContentDetails()
         knownDetails.clear()
         beforePlaybackChange?.invoke()
         fullJobs.values.forEach(Job::cancel); fullJobs.clear(); preparation?.reset()
@@ -171,6 +173,7 @@ internal class OnDemandController(private val client: XtreamClient, private val 
         fullJobs.remove(kind)?.cancel()
         if (mutable.value.kind == kind) browseJob?.cancel()
         knownDetails.keys.removeAll { it.first == kind }
+        client.clearContentDetails()
         change(kind) { old ->
             CatalogBrowse(categories = categories,
                 category = categories.firstOrNull { it.id == old.category?.id }, categoriesLoaded = true,
@@ -258,7 +261,7 @@ internal class OnDemandController(private val client: XtreamClient, private val 
     fun retryDetail() {
         val account = credentials ?: return
         val detail = mutable.value.detail ?: return
-        loadDetail(detail.kind, detail.item, account)
+        loadDetail(detail.kind, detail.item, account, detail.focusResume, refresh = true)
     }
 
     // DesktopController verifies the item against the active global search snapshot.
@@ -269,20 +272,36 @@ internal class OnDemandController(private val client: XtreamClient, private val 
         loadDetail(kind, item, account)
     }
 
-    private fun loadDetail(kind: CatalogKind, requestedItem: CatalogItem, account: ServerCredentials) {
+    fun openContinueEntry(entry: DesktopWatchEntry, account: ServerCredentials) {
+        if (credentials != account) { reset(); credentials = account }
+        val kind = if (entry.series) CatalogKind.SERIES else CatalogKind.MOVIES
+        if (entry.series) {
+            mutable.update { it.copy(kind = kind) }
+            loadDetail(kind, entry.item(), account, focusResume = true)
+        } else {
+            detailJob?.cancel()
+            preparation?.setActive(null)
+            beforePlaybackChange?.invoke()
+            mutable.update { it.copy(kind = kind, detail = null,
+                playback = VodSession(entry.streamId, entry.title, entry.extension, false, entry.cover)) }
+        }
+    }
+
+    private fun loadDetail(kind: CatalogKind, requestedItem: CatalogItem, account: ServerCredentials,
+        focusResume: Boolean = false, refresh: Boolean = false) {
         val browse = mutable.value.browse[kind]
         val known = knownDetails[kind to requestedItem.id] ?: (browse?.allItems.orEmpty() + browse?.items.orEmpty())
             .firstOrNull { it.id == requestedItem.id }
         val item = requestedItem.copy(categoryId = requestedItem.categoryId ?: known?.categoryId)
         preparation?.setActive(null)
-        val detail = CatalogDetail(kind, item)
+        val detail = CatalogDetail(kind, item, focusResume = focusResume)
         detailJob?.cancel()
         mutable.update { it.copy(detail = detail) }
         detailJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    if (detail.kind == CatalogKind.MOVIES) detail.copy(movie = client.movieInfo(account, item.id), loading = false)
-                    else detail.copy(series = client.seriesInfo(account, item.id), loading = false)
+                    if (detail.kind == CatalogKind.MOVIES) detail.copy(movie = client.movieInfo(account, item.id, refresh), loading = false)
+                    else detail.copy(series = client.seriesInfo(account, item.id, refresh), loading = false)
                 }
                 ensureActive()
                 val cover = rsv.squitv.shared.catalog.ContentImages.first(result.movie?.info?.movieImage,
@@ -293,19 +312,25 @@ internal class OnDemandController(private val client: XtreamClient, private val 
                     director = result.movie?.info?.director ?: result.series?.info?.director ?: item.director)
                 knownDetails[kind to item.id] = enriched
                 while (knownDetails.size > 256) knownDetails.remove(knownDetails.keys.first())
-                change(kind) { browse ->
+                history()?.ready()
+                val saved = dataScope(account)?.let { history()?.latest(it, kind == CatalogKind.SERIES, item.id) }
+                val savedSeason = result.series?.takeIf { saved != null }?.let { series ->
+                    OnDemandPlayback.seasons(series).firstOrNull { (season, _) ->
+                        OnDemandPlayback.episodes(series, season).any { it.id?.toIntOrNull() == saved?.streamId }
+                    }?.first
+                }
+                mutable.update { it.copy(detail = result.copy(item = enriched, lastPlayedSeason = savedSeason,
+                    lastPlayedEpisodeId = saved?.takeIf { it.series }?.streamId?.toString())) }
+                if (enriched != item) change(kind) { browse ->
                     fun artwork(items: List<CatalogItem>) = items.map { if (it.id == item.id) enriched else it }
                     browse.copy(items = artwork(browse.items), allItems = artwork(browse.allItems))
                 }
-                preparation?.rememberGenre(account, kind, item.id,
-                    result.movie?.info?.genre ?: result.series?.info?.genre ?: item.genre)
-                history()?.ready()
-                val saved = dataScope(account)?.let { history()?.latest(it, kind == CatalogKind.SERIES, item.id) }
-                mutable.update { it.copy(detail = result.copy(item = enriched, lastPlayedSeason = saved?.season,
-                    lastPlayedEpisodeId = saved?.takeIf { it.series }?.streamId?.toString())) }
                 try {
+                    preparation?.rememberGenre(account, kind, item.id,
+                        result.movie?.info?.genre ?: result.series?.info?.genre ?: item.genre)
                     val browse = mutable.value.browse[kind]
                     val candidates = if (browse?.allItemsLoaded == true) browse.allItems else if (item.categoryId.isNullOrBlank()) emptyList()
+                        else if (browse?.itemsLoaded == true && browse.category?.id == item.categoryId) browse.items
                         else withContext(Dispatchers.IO) {
                             if (kind == CatalogKind.MOVIES) client.movies(account, item.categoryId).mapNotNull { it.toCatalogItem() }
                             else client.series(account, item.categoryId).mapNotNull { it.toCatalogItem() }
@@ -435,7 +460,7 @@ internal class OnDemandController(private val client: XtreamClient, private val 
             b.copy(loading = false, loadingCategories = false, loadingAll = false)
         }) }
     }
-    fun reset() { leave(); preparation?.reset(); knownDetails.clear(); credentials = null; mutable.value = OnDemandState() }
+    fun reset() { leave(); preparation?.reset(); knownDetails.clear(); client.clearContentDetails(); credentials = null; mutable.value = OnDemandState() }
     private fun change(kind: CatalogKind, transform: (CatalogBrowse) -> CatalogBrowse) {
         mutable.update { it.copy(browse = it.browse + (kind to transform(it.browse[kind] ?: CatalogBrowse()))) }
     }

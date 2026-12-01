@@ -39,7 +39,7 @@ fun SeriesScreen(
     categoryViewModel: CategoryViewModel,
     libraryViewModel: LibraryViewModel,
     settingsViewModel: SettingsViewModel,
-    onSeriesClick: (Int, String, String?) -> Unit
+    onSeriesClick: (Int, String, String?, Boolean) -> Unit
 ) {
     val contentRows by categoryViewModel.currentContentRows.collectAsStateWithLifecycle()
     val searchQuery by categoryViewModel.searchQuery.collectAsStateWithLifecycle()
@@ -172,7 +172,7 @@ fun SeriesScreen(
                             onItemFocused = { categoryViewModel.rememberItem(it.id) },
                             onItemClick = { item ->
                                 categoryViewModel.rememberItem(item.id, immediate = true)
-                                onSeriesClick(item.id.toInt(), item.name, item.icon)
+                                onSeriesClick(item.id.toInt(), item.name, item.icon, selectedCategoryId == "CONTINUE_WATCHING")
                             }
                         )
                     }

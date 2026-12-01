@@ -74,6 +74,7 @@ fun PlayerControlOverlay(
 ) {
     val tokens = AppDesignSystem
     val isLive = uiState.contentType == ContentType.LIVE
+    val actionSpacing = if (isTv) tokens.spacing.large else if (isLive) tokens.spacing.medium else 0.dp
     val playPauseFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -89,7 +90,7 @@ fun PlayerControlOverlay(
                     Brush.verticalGradient(
                         0f to Color.Black.copy(alpha = 0.6f),
                         0.4f to Color.Transparent,
-                        0.7f to tokens.colors.background.copy(alpha = 0.95f)
+                        (if (isLive) 0.7f else 1f) to tokens.colors.background.copy(alpha = if (isLive) .95f else .68f)
                     )
                 )
         )
@@ -103,8 +104,9 @@ fun PlayerControlOverlay(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                PlayerTitle(streamName, if (isTv) tokens.typography.headline else tokens.typography.title,
+                if (isLive) PlayerTitle(streamName, if (isTv) tokens.typography.headline else tokens.typography.title,
                     tokens.colors.textPrimary)
+                else VodPlayerHeading(streamName)
                 if (isLive && currentProgram != null) {
                     Text(
                         text = currentProgram.title ?: "",
@@ -120,11 +122,14 @@ fun PlayerControlOverlay(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .then(if (isLive) Modifier else Modifier.widthIn(max = 980.dp))
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (isTv) tokens.spacing.giant * 2 else tokens.spacing.large, 
+                    horizontal = if (isTv) tokens.spacing.giant * 2 else if (isLive) tokens.spacing.large else 8.dp,
                     vertical = if (isTv) tokens.spacing.giant else tokens.spacing.large
-                ),
+                )
+                .then(if (isLive) Modifier else Modifier.vodControlsSurface(tokens.colors.background)
+                    .padding(horizontal = if (isTv) 24.dp else 6.dp, vertical = 8.dp)),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // PROGRESS BAR FOR VOD
@@ -142,15 +147,15 @@ fun PlayerControlOverlay(
                 EpgMiniProgress(currentProgram, isTv)
             }
 
-            Spacer(modifier = Modifier.height(tokens.spacing.large))
+            Spacer(modifier = Modifier.height(if (isLive) tokens.spacing.large else 6.dp))
 
             // Shared with Windows; platform focus and actions remain here.
             CenteredPlayerActions(
-                gap = if (isTv) tokens.spacing.giant else tokens.spacing.large,
+                gap = if (isTv) tokens.spacing.giant else if (isLive) tokens.spacing.large else 4.dp,
                 left = {
                     if (pipAvailable) {
                         PlayerActionIcon(Icons.Rounded.PictureInPictureAlt, onEnterPip, isTv, contentDescription = stringResource(R.string.pip_label))
-                        Spacer(Modifier.width(if (isTv) tokens.spacing.large else tokens.spacing.medium))
+                        Spacer(Modifier.width(actionSpacing))
                     }
                     PlayerActionIcon(
                         if (uiState.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -160,7 +165,7 @@ fun PlayerControlOverlay(
                         contentDescription = stringResource(if (uiState.isFavorite) R.string.quick_favorite_remove else R.string.quick_favorite_add)
                     )
                     if (!isLive) {
-                        Spacer(Modifier.width(if (isTv) tokens.spacing.large else tokens.spacing.medium))
+                        Spacer(Modifier.width(actionSpacing))
                         PlayerActionIcon(Icons.Rounded.Replay10, onSeekBack, isTv, contentDescription = "Voltar 10s")
                     }
                 },
@@ -173,10 +178,10 @@ fun PlayerControlOverlay(
                 right = {
                     if (!isLive) {
                         PlayerActionIcon(Icons.Rounded.Forward10, onSeekForward, isTv, contentDescription = "Avançar 10s")
-                        Spacer(Modifier.width(if (isTv) tokens.spacing.large else tokens.spacing.medium))
+                        Spacer(Modifier.width(actionSpacing))
                         if (uiState.nextEpisodeStreamId != null) {
                             PlayerActionIcon(Icons.Rounded.SkipNext, onNextEpisode, isTv, contentDescription = "Próximo Episódio")
-                            Spacer(Modifier.width(if (isTv) tokens.spacing.large else tokens.spacing.medium))
+                            Spacer(Modifier.width(actionSpacing))
                         }
                     }
                     PlayerActionIcon(Icons.Rounded.Settings, onShowSettings, isTv, contentDescription = "Configurações")

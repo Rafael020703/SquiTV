@@ -50,6 +50,8 @@ enum class AccountLoginText(val portuguese: String) {
     INVALID_CREDENTIALS("Usuário ou senha da Conta Squi TV inválidos."),
     TOO_MANY_ATTEMPTS("Muitas tentativas. Aguarde e tente novamente."),
     UNAVAILABLE("O login da Conta Squi TV está temporariamente indisponível."),
+    ENTER_IPTV("Entrar com IPTV"),
+    RETRY("Tentar novamente"),
     NO_IPTV_LINK("Vincule sua conta IPTV no portal Squi TV antes de entrar."),
     LINK_EXPIRED("A seleção do vínculo expirou. Entre novamente."),
 }
@@ -58,35 +60,40 @@ enum class AccountLoginText(val portuguese: String) {
 fun AccountPilotEntry(
     enabled: Boolean,
     copy: (AccountLoginText) -> String = { it.portuguese },
+    openImmediately: Boolean = false,
+    onClosed: () -> Unit = {},
+    onEnterIptv: () -> Unit = onClosed,
     onLinkedLogin: (AccountPilot.LinkedLogin) -> Unit,
 ) {
-    var directLogin by remember { mutableStateOf(false) }
+    var directLogin by remember { mutableStateOf(openImmediately) }
     var selection by remember { mutableStateOf<AccountPilot.LoginResult.Choose?>(null) }
     var showing by remember { mutableStateOf(false) }
     val onResult: (AccountPilot.LoginResult) -> Unit = { result ->
         directLogin = false
         showing = false
         when (result) {
-            is AccountPilot.LoginResult.Connected -> onLinkedLogin(result.credentials)
+            is AccountPilot.LoginResult.Connected -> { onLinkedLogin(result.credentials); onClosed() }
             is AccountPilot.LoginResult.Choose -> selection = result
         }
     }
     selection?.let { choices ->
-        SelectIptvLink(copy, choices, { selection = null }, onSignInAgain = {
+        SelectIptvLink(copy, choices, { selection = null; onClosed() }, onSignInAgain = {
             selection = null
             directLogin = true
         }) { credentials ->
             selection = null
             onLinkedLogin(credentials)
+            onClosed()
         }
     }
-    OutlinedButton({ directLogin = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+    if (!openImmediately) OutlinedButton({ directLogin = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
         Text(copy(AccountLoginText.SIGN_IN))
     }
     if (directLogin) {
         DirectAccountLogin(
             copy = copy,
-            onDismiss = { directLogin = false },
+            onDismiss = { directLogin = false; onClosed() },
+            onEnterIptv = { directLogin = false; onEnterIptv() },
             onUseCode = { directLogin = false; showing = true },
             onLinkedLogin = onResult,
         )
@@ -95,6 +102,7 @@ fun AccountPilotEntry(
         var authorization by remember { mutableStateOf<AccountPilot.Authorization?>(null) }
         var message by remember { mutableStateOf(copy(AccountLoginText.GENERATING)) }
         var finished by remember { mutableStateOf(false) }
+        var unavailable by remember { mutableStateOf(false) }
         val browser = LocalUriHandler.current
         val connect by rememberUpdatedState(onResult)
         LaunchedEffect(Unit) {
@@ -111,12 +119,13 @@ fun AccountPilotEntry(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = copy(AccountLoginText.CONNECT_FAILURE)
+                unavailable = (e as? AccountPilot.LoginRejected)?.reason == AccountPilot.LoginFailure.UNAVAILABLE
+                message = copy(if (unavailable) AccountLoginText.UNAVAILABLE else AccountLoginText.CONNECT_FAILURE)
             }
             finished = true
         }
         AlertDialog(
-            onDismissRequest = { showing = false },
+            onDismissRequest = { showing = false; onClosed() },
             title = { Text(copy(AccountLoginText.ACCOUNT)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -128,6 +137,7 @@ fun AccountPilotEntry(
                 }
             },
             confirmButton = {
+                if (unavailable) TextButton({ showing = false; onEnterIptv() }) { Text(copy(AccountLoginText.ENTER_IPTV)) }
                 if (!finished) authorization?.let { grant ->
                     TextButton({
                         runCatching { browser.openUri(grant.browserUrl) }.onFailure {
@@ -136,7 +146,7 @@ fun AccountPilotEntry(
                     }) { Text(copy(AccountLoginText.OPEN_BROWSER)) }
                 }
             },
-            dismissButton = { TextButton({ showing = false }) { Text(copy(AccountLoginText.CLOSE)) } }
+            dismissButton = { TextButton({ showing = false; onClosed() }) { Text(copy(AccountLoginText.CLOSE)) } }
         )
     }
 }
@@ -145,6 +155,7 @@ fun AccountPilotEntry(
 private fun DirectAccountLogin(
     copy: (AccountLoginText) -> String,
     onDismiss: () -> Unit,
+    onEnterIptv: () -> Unit,
     onUseCode: () -> Unit,
     onLinkedLogin: (AccountPilot.LoginResult) -> Unit,
 ) {
@@ -152,7 +163,7 @@ private fun DirectAccountLogin(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<AccountLoginText?>(null) }
     val scope = rememberCoroutineScope()
     val connect by rememberUpdatedState(onLinkedLogin)
     val canSubmit = !busy && username.isNotBlank() && password.isNotBlank()
@@ -168,13 +179,13 @@ private fun DirectAccountLogin(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
-                error = copy(when ((exception as? AccountPilot.LoginRejected)?.reason) {
+                error = when ((exception as? AccountPilot.LoginRejected)?.reason) {
                     AccountPilot.LoginFailure.INVALID_CREDENTIALS -> AccountLoginText.INVALID_CREDENTIALS
                     AccountPilot.LoginFailure.TOO_MANY_ATTEMPTS -> AccountLoginText.TOO_MANY_ATTEMPTS
                     AccountPilot.LoginFailure.UNAVAILABLE -> AccountLoginText.UNAVAILABLE
                     AccountPilot.LoginFailure.NO_IPTV_LINK -> AccountLoginText.NO_IPTV_LINK
                     null -> AccountLoginText.SIGN_IN_FAILURE
-                })
+                }
             } finally {
                 passwordVisible = false
                 busy = false
@@ -217,7 +228,10 @@ private fun DirectAccountLogin(
                     keyboardActions = KeyboardActions(onDone = { submit() }),
                 )
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                error?.let { Text(copy(it), color = MaterialTheme.colorScheme.error) }
+                if (error == AccountLoginText.UNAVAILABLE) {
+                    TextButton(onClick = onEnterIptv) { Text(copy(AccountLoginText.ENTER_IPTV)) }
+                }
                 TextButton(onClick = onUseCode, enabled = !busy) { Text(copy(AccountLoginText.SIGN_IN_CODE)) }
             }
         },
@@ -225,7 +239,11 @@ private fun DirectAccountLogin(
             TextButton(
                 enabled = canSubmit,
                 onClick = ::submit,
-            ) { Text(if (busy) copy(AccountLoginText.SIGNING_IN) else copy(AccountLoginText.ENTER)) }
+            ) { Text(copy(when {
+                busy -> AccountLoginText.SIGNING_IN
+                error == AccountLoginText.UNAVAILABLE -> AccountLoginText.RETRY
+                else -> AccountLoginText.ENTER
+            })) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(copy(AccountLoginText.CANCEL)) } },
     )

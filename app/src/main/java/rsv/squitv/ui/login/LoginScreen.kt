@@ -1,6 +1,7 @@
 package rsv.squitv.ui.login
 
 import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import rsv.squitv.R
 import rsv.squitv.core.ui.components.AccountLoginText
 import rsv.squitv.core.ui.components.AccountPilotEntry
+import rsv.squitv.core.ui.components.LoginMethodSelector
 import rsv.squitv.shared.account.AccountPilot
 import rsv.squitv.core.ui.components.buttons.AppButton
 import rsv.squitv.core.ui.components.common.adaptiveFocus
@@ -42,7 +45,6 @@ import rsv.squitv.core.ui.theme.*
 import rsv.squitv.data.model.XtreamCredentials
 import rsv.squitv.ui.dashboard.PortalBackground
 import rsv.squitv.util.AppVersionProvider
-import kotlinx.coroutines.delay
 
 @Composable
 fun LoginScreen(
@@ -60,16 +62,13 @@ fun LoginScreen(
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
     val savedAccounts by viewModel.savedAccounts.collectAsStateWithLifecycle()
+    var showIptv by rememberSaveable { mutableStateOf(false) }
+    var showAccount by remember { mutableStateOf(false) }
 
     val usernameFocusRequester = remember { FocusRequester() }
     val passwordFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        delay(150)
-        try {
-            usernameFocusRequester.requestFocus()
-        } catch (_: Exception) {}
-    }
+    BackHandler(enabled = showIptv && !isLoading) { showIptv = false }
 
     LaunchedEffect(Unit) {
         viewModel.loginSuccess.collect {
@@ -77,6 +76,34 @@ fun LoginScreen(
         }
     }
 
+    if (!showIptv) {
+        PortalBackground {
+            LoginMethodSelector(
+                onIptv = { showIptv = true },
+                onAccount = { showAccount = true },
+                onLocal = { onOpenLocalLogin?.invoke() },
+                modifier = Modifier.fillMaxSize(),
+                enabled = !isLoading && !showAccount,
+                error = errorMessage,
+                title = stringResource(R.string.login_method_title),
+                iptv = stringResource(R.string.login_method_iptv),
+                account = stringResource(R.string.account_login_account),
+                local = stringResource(R.string.local_login_title),
+            )
+        }
+        if (showAccount) LocalizedAccountPilotEntry(
+            enabled = !isLoading, onLinkedLogin = viewModel::loginLinked, openImmediately = true,
+            onClosed = { showAccount = false },
+            onEnterIptv = { showAccount = false; showIptv = true },
+        )
+        return
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { usernameFocusRequester.requestFocus() }
+    }
+    Box(Modifier.fillMaxSize()) {
     LoginContent(
         username = username,
         password = password,
@@ -89,16 +116,18 @@ fun LoginScreen(
         onPasswordChange = viewModel::onPasswordChanged,
         onLoginClick = viewModel::login,
         onCancelLogin = viewModel::cancelLogin,
-        onLinkedLogin = viewModel::loginLinked,
         onSelectSavedAccount = viewModel::selectSavedAccount,
         onRemoveSavedAccount = viewModel::removeSavedAccount,
-        onOpenLocalLogin = onOpenLocalLogin,
         onOpenGallery = onOpenGallery,
         onOpenUpdates = onOpenUpdates,
         onOpenAppDns = onOpenAppDns,
         usernameFocusRequester = usernameFocusRequester,
         passwordFocusRequester = passwordFocusRequester
     )
+    if (!isLoading) TextButton({ showIptv = false }, Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+        Text(stringResource(R.string.login_method_back))
+    }
+    }
 }
 
 @Composable
@@ -943,6 +972,9 @@ private fun SavedAccountChip(
 private fun LocalizedAccountPilotEntry(
     enabled: Boolean,
     onLinkedLogin: (rsv.squitv.shared.account.AccountPilot.LinkedLogin) -> Unit,
+    openImmediately: Boolean = false,
+    onClosed: () -> Unit = {},
+    onEnterIptv: () -> Unit = onClosed,
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
     AccountPilotEntry(enabled, copy = { text ->
@@ -974,8 +1006,11 @@ private fun LocalizedAccountPilotEntry(
             AccountLoginText.INVALID_CREDENTIALS -> R.string.account_login_invalid_credentials
             AccountLoginText.TOO_MANY_ATTEMPTS -> R.string.account_login_too_many_attempts
             AccountLoginText.UNAVAILABLE -> R.string.account_login_unavailable
+            AccountLoginText.ENTER_IPTV -> R.string.account_login_enter_iptv
+            AccountLoginText.RETRY -> R.string.account_login_retry
             AccountLoginText.NO_IPTV_LINK -> R.string.account_login_no_iptv_link
             AccountLoginText.LINK_EXPIRED -> R.string.account_login_link_expired
         })
-    }, onLinkedLogin = onLinkedLogin)
+    }, openImmediately = openImmediately, onClosed = onClosed, onEnterIptv = onEnterIptv,
+        onLinkedLogin = onLinkedLogin)
 }

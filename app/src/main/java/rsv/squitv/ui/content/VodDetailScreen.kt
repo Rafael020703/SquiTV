@@ -37,7 +37,6 @@ import rsv.squitv.core.ui.components.buttons.AppButton
 import rsv.squitv.core.ui.components.buttons.AppIconButton
 import rsv.squitv.core.ui.components.buttons.AppSecondaryButton
 import rsv.squitv.core.ui.components.navigation.AppHeader
-import rsv.squitv.core.ui.components.states.LoadingState
 import rsv.squitv.core.ui.components.content.ActorAvatar
 import rsv.squitv.core.ui.components.content.MetadataItem
 import rsv.squitv.core.ui.theme.AppDesignSystem
@@ -58,7 +57,7 @@ import coil.size.Precision
 import rsv.squitv.data.model.VodDetails
 import rsv.squitv.data.model.XtreamVodInfo
 import rsv.squitv.util.WindowInfo
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
@@ -73,38 +72,46 @@ fun VodDetailScreen(
     onPlay: (Int, String, String?) -> Unit,
     onActorClick: (String) -> Unit,
     onGenreClick: (String) -> Unit = {},
-    onDirectorClick: (String) -> Unit = {}
+    onDirectorClick: (String) -> Unit = {},
+    onSimilarClick: (IptvItem) -> Unit = {},
+    initialContainer: String? = null,
 ) {
     val context = LocalContext.current
-    var vodInfo by remember { mutableStateOf<XtreamVodInfo?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
     val favorites by libraryViewModel.favorites.collectAsState()
     val credentials = viewModel.credentials
+    var vodInfo by remember(vodId, credentials) { mutableStateOf<XtreamVodInfo?>(null) }
+    var isLoading by remember(vodId, credentials) { mutableStateOf(credentials != null) }
 
     val isFavorite = remember(favorites, vodId) { 
         favorites.any { it.id == vodId.toString() && (it.type == ContentType.MOVIE) } 
     }
 
-    LaunchedEffect(vodId) {
+    LaunchedEffect(vodId, credentials) {
         if (credentials != null) {
             isLoading = true
             try {
                 vodInfo = libraryViewModel.getVodInfo(credentials, vodId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {}
             finally { isLoading = false }
         }
     }
 
-    val similarContent by libraryViewModel.getSimilarContent(IptvItem(vodId.toString(), vodName, icon, ContentType.MOVIE)).collectAsStateWithLifecycle()
+    var similarContent by remember(vodId, credentials) { mutableStateOf(emptyList<IptvItem>()) }
+    LaunchedEffect(vodId, credentials, isLoading) {
+        if (credentials != null && !isLoading) similarContent = libraryViewModel.getSimilarContent(vodId, ContentType.MOVIE)
+    }
     val watchProgress by libraryViewModel.watchProgress.collectAsStateWithLifecycle()
     val currentProgress = watchProgress[vodId]
     
     val windowInfo = rememberWindowInfo()
     val playButtonFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(isLoading) {
-        if (!isLoading) {
-            delay(500)
+    val canPlay = !isLoading || !initialContainer.isNullOrBlank()
+    LaunchedEffect(vodId, canPlay) {
+        if (canPlay) {
+            withFrameNanos {}
             try { playButtonFocusRequester.requestFocus() } catch (_: Exception) {}
         }
     }
@@ -141,11 +148,13 @@ fun VodDetailScreen(
                     name = vodName,
                     icon = icon,
                     type = ContentType.MOVIE,
-                    containerExtension = vodInfo?.movieData?.container_extension ?: "mp4"
+                    containerExtension = vodInfo?.movieData?.container_extension ?: initialContainer ?: "mp4"
                 )
                 libraryViewModel.startDownload(item)
             },
             similarContent = similarContent,
+            onSimilarClick = onSimilarClick,
+            initialContainer = initialContainer,
             watchProgress = watchProgress,
             windowInfo = windowInfo,
             playButtonFocusRequester = playButtonFocusRequester,
@@ -159,7 +168,7 @@ fun VodDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @UnstableApi
 @Composable
 fun VodDetailContent(
@@ -181,7 +190,9 @@ fun VodDetailContent(
     watchProgress: Map<Int, Float>,
     windowInfo: WindowInfo,
     playButtonFocusRequester: FocusRequester,
-    onViewTrailer: (String) -> Unit
+    onViewTrailer: (String) -> Unit,
+    onSimilarClick: (IptvItem) -> Unit = {},
+    initialContainer: String? = null,
 ) {
     val tokens = AppDesignSystem
     val isTv = windowInfo.isTv
@@ -190,6 +201,9 @@ fun VodDetailContent(
     val density = LocalDensity.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compact = maxWidth < 700.dp
+        var showFullPlot by remember(vodId) { mutableStateOf(false) }
+        var plotOverflows by remember(vodId, vodInfo?.info?.plot) { mutableStateOf(false) }
         val screenWidthPx = with(density) { maxWidth.toPx() }.toInt()
         val screenHeightPx = with(density) { maxHeight.toPx() }.toInt()
 
@@ -215,9 +229,7 @@ fun VodDetailContent(
                 )
         )
 
-        if (isLoading) {
-            LoadingState(message = stringResource(R.string.refreshing_label))
-        } else {
+        run {
             val movie = vodInfo?.info
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -232,19 +244,19 @@ fun VodDetailContent(
                     }
                 )
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = tokens.spacing.extraLarge, vertical = tokens.spacing.large),
-                    horizontalArrangement = Arrangement.spacedBy(tokens.spacing.giant),
-                    verticalAlignment = Alignment.CenterVertically
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = tokens.spacing.large, vertical = tokens.spacing.medium),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.large)
                 ) {
-                    // LEFT COLUMN: POSTER
-                    Surface(
+                Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 28.dp)) {
+                    if (!compact) Surface(
                         shape = tokens.shapes.extraLarge,
                         shadowElevation = 24.dp,
                         modifier = Modifier
-                            .width(240.dp)
+                            .width(184.dp)
                             .aspectRatio(AppDimensions.posterAspectRatio)
                             .border(
                                 tokens.dimensions.standardBorderWidth * 2,
@@ -260,17 +272,14 @@ fun VodDetailContent(
                         )
                     }
 
-                    // RIGHT COLUMN: DETAILS & ACTIONS (NO SCROLL)
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.Center
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Top
                     ) {
                         val titleStyle = if (isTv) tokens.typography.headline else tokens.typography.title
                         
                         Text(
-                            text = vodName.uppercase(), 
+                            text = vodName,
                             style = titleStyle, 
                             fontWeight = FontWeight.Black, 
                             color = tokens.colors.textPrimary,
@@ -281,9 +290,9 @@ fun VodDetailContent(
 
                         Spacer(modifier = Modifier.height(tokens.spacing.small))
 
-                        Row(
+                        FlowRow(
+                            verticalArrangement = Arrangement.spacedBy(tokens.spacing.small),
                             horizontalArrangement = Arrangement.spacedBy(tokens.spacing.large), 
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             RatingBadge(movie?.rating ?: "0")
                             movie?.releaseDate?.let { MetadataItem(it) }
@@ -295,19 +304,20 @@ fun VodDetailContent(
                         Spacer(modifier = Modifier.height(tokens.spacing.large))
 
                         // ACTIONS
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.large)
+                            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.medium),
+                            verticalArrangement = Arrangement.spacedBy(tokens.spacing.small),
                         ) {
                             val isResuming = currentProgress != null && currentProgress > 0.05f
-                            val containerExt = vodInfo?.movieData?.container_extension ?: "mp4"
+                            val containerExt = vodInfo?.movieData?.container_extension ?: initialContainer ?: "mp4"
                             AppButton(
                                 text = if (isResuming) stringResource(R.string.row_continue_watching) else stringResource(R.string.watch_now_button),
                                 icon = if (isResuming) Icons.Rounded.History else Icons.Rounded.PlayArrow,
                                 onClick = { onPlay(vodId, vodName, containerExt) },
+                                enabled = !isLoading || !initialContainer.isNullOrBlank(),
                                 modifier = Modifier
                                     .height(if (isTv) 56.dp else 48.dp)
-                                    .weight(1f)
                                     .focusRequester(playButtonFocusRequester)
                             )
                             
@@ -320,7 +330,7 @@ fun VodDetailContent(
                                 )
                             }
 
-                            AppIconButton(
+                            if (!isLoading || !initialContainer.isNullOrBlank()) AppIconButton(
                                 icon = Icons.Rounded.Download,
                                 onClick = onDownload,
                                 modifier = Modifier.size(if (isTv) 56.dp else 48.dp)
@@ -339,13 +349,18 @@ fun VodDetailContent(
 
                         Spacer(modifier = Modifier.height(tokens.spacing.large))
 
-                        Text(
+                        if (isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else Text(
                             text = movie?.plot ?: stringResource(R.string.no_description),
                             style = tokens.typography.body.copy(fontSize = 13.sp, lineHeight = 18.sp),
                             color = tokens.colors.textSecondary,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = if (showFullPlot) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!showFullPlot) plotOverflows = it.hasVisualOverflow },
                         )
+                        if (plotOverflows || showFullPlot) TextButton(onClick = { showFullPlot = !showFullPlot }) {
+                            Text(stringResource(if (showFullPlot) R.string.details_read_less else R.string.details_read_more))
+                        }
 
                         if (!movie?.director.isNullOrBlank() || !movie?.genre.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(tokens.spacing.small))
@@ -361,6 +376,11 @@ fun VodDetailContent(
                             )
                         }
                     }
+                }
+                if (similarContent.isNotEmpty()) {
+                    ContentRow(title = stringResource(R.string.details_similar), items = similarContent,
+                        watchProgress = watchProgress, onItemClick = onSimilarClick)
+                }
                 }
             }
         }

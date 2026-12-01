@@ -2,13 +2,14 @@ package rsv.squitv.core.ui.components.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import rsv.squitv.shared.network.AppDns
@@ -20,53 +21,66 @@ fun AppDnsPanel() {
     val state by AppDns.state.collectAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { AppDns.measure() }
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val compact = maxWidth < 600.dp
-        Column(Modifier.widthIn(max = 960.dp).fillMaxSize()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("DNS DO APLICATIVO", style = MaterialTheme.typography.headlineSmall)
-            Text("Google e Cloudflare via DNS sobre HTTPS, somente no Squi TV. Não altera o DNS do aparelho ou de outros aplicativos.",
+            Text("DNS do aplicativo", style = MaterialTheme.typography.headlineSmall)
+            Text("Escolha como o Squi TV resolve os endereços das novas conexões.",
                 style = MaterialTheme.typography.bodyMedium)
-            val active = if (state.mode == AppDnsMode.SYSTEM) "DNS do aplicativo desativado"
-                else "Ativo: ${state.mode.label}"
-            val provider = if (state.mode == AppDnsMode.AUTO)
-                " · ${state.fastest?.label ?: if (state.measuring) "medindo" else "tentará os dois provedores"}" else ""
-            Text(active + provider, style = MaterialTheme.typography.titleMedium)
             if (state.measuring || state.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val choose: (AppDnsMode) -> Unit = { mode -> scope.launch { AppDns.select(mode) } }
-            if (compact) {
-                AppDnsMode.entries.forEach { mode -> AppDnsChoice(mode, state, choose, Modifier.fillMaxWidth()) }
-            } else {
-                AppDnsMode.entries.chunked(2).forEach { modes ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        modes.forEach { mode -> AppDnsChoice(mode, state, choose, Modifier.weight(1f)) }
-                    }
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(AppDnsMode.AUTO, AppDnsMode.GOOGLE, AppDnsMode.CLOUDFLARE, AppDnsMode.SYSTEM).forEach { mode ->
+                    AppDnsChoice(mode, state, choose)
                 }
             }
             TextButton(enabled = !state.measuring && !state.saving,
                 onClick = { scope.launch { AppDns.measure() } }) { Text("Medir novamente") }
-            Text("O tempo mede o DNS nesta conexão, não o servidor IPTV. A escolha vale para novas conexões, sem interromper uma reprodução aberta. Nomes locais continuam no DNS do aparelho.",
+            Text("A medição é do resolvedor DNS. O endereço do servidor IPTV é definido no login. Nomes locais continuam usando o DNS do aparelho.",
                 style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun AppDnsChoice(mode: AppDnsMode, state: AppDnsState,
-    choose: (AppDnsMode) -> Unit, modifier: Modifier) {
+private fun AppDnsChoice(mode: AppDnsMode, state: AppDnsState, choose: (AppDnsMode) -> Unit) {
+    val selected = state.mode == mode
+    var focused by remember { mutableStateOf(false) }
     val detail = when (mode) {
-        AppDnsMode.SYSTEM -> "Desliga o DNS próprio para comparar a conexão com o DNS normal do aparelho."
-        AppDnsMode.AUTO -> "Escolhe o menor tempo medido e tenta o outro provedor se falhar."
-        else -> if (mode !in state.milliseconds) "Ainda não medido" else
-            state.milliseconds[mode]?.let { "$it ms · média de duas consultas" } ?: "Não respondeu à medição"
+        AppDnsMode.SYSTEM -> "DNS próprio desativado"
+        AppDnsMode.AUTO -> state.fastest?.let { "Preferência atual: ${it.label}" }
+            ?: if (state.measuring) "Medindo provedores…" else "Testa Google e Cloudflare"
+        else -> "DNS sobre HTTPS"
     }
-    OutlinedButton(enabled = !state.saving, modifier = modifier.heightIn(min = 88.dp)
-        .semantics { selected = state.mode == mode }, onClick = { choose(mode) }) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text((if (state.mode == mode) "✓ " else "") + mode.label)
-            Text(detail, style = MaterialTheme.typography.bodySmall)
+    val latency = when (mode) {
+        AppDnsMode.GOOGLE, AppDnsMode.CLOUDFLARE -> when {
+            state.measuring -> "Medindo…"
+            mode !in state.milliseconds -> "Sem medição"
+            else -> state.milliseconds[mode]?.let { "$it ms" } ?: "Sem resposta"
+        }
+        else -> null
+    }
+    Surface(
+        selected = selected,
+        onClick = { choose(mode) },
+        enabled = !state.saving,
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(if (focused) 2.dp else 1.dp,
+            if (focused || selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            RadioButton(selected = selected, onClick = null)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (mode == AppDnsMode.SYSTEM) "DNS do aparelho" else mode.label,
+                    style = MaterialTheme.typography.titleMedium)
+                Text(detail, style = MaterialTheme.typography.bodySmall)
+            }
+            latency?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
         }
     }
 }

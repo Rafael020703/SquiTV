@@ -17,20 +17,19 @@ class PairingSessionTest {
         assertNotNull(session1.sessionId)
         assertNotNull(session1.token)
         assertTrue(session1.token.length >= 32)
-        assertTrue(session1.pairingCode.matches(Regex("\\d{4}-\\d{4}")))
         assertNotEquals(session1.token, session2.token)
-        assertNotEquals(session1.pairingCode, session2.pairingCode)
+        assertEquals("http://192.168.1.2:1234/#${session1.token}", session1.invitationUrl("192.168.1.2"))
     }
 
     @Test
     fun `session expiration works correctly`() {
         val pastTime = System.currentTimeMillis() - 1000L
-        val expiredSession = PairingSession("1", "token", "1234-5678", pastTime)
+        val expiredSession = PairingSession("1", "token", pastTime)
         assertTrue(expiredSession.isExpired())
         assertFalse(expiredSession.tryConsume())
 
         val futureTime = System.currentTimeMillis() + 60000L
-        val activeSession = PairingSession("2", "token", "1234-5678", futureTime)
+        val activeSession = PairingSession("2", "token", futureTime)
         assertFalse(activeSession.isExpired())
         assertTrue(activeSession.tryConsume())
     }
@@ -38,7 +37,7 @@ class PairingSessionTest {
     @Test
     fun `single use enforcement works atomically`() {
         val futureTime = System.currentTimeMillis() + 60000L
-        val session = PairingSession("1", "token", "1234-5678", futureTime)
+        val session = PairingSession("1", "token", futureTime)
 
         assertTrue(session.tryConsume())
         assertFalse(session.tryConsume()) // Second attempt must return false
@@ -47,7 +46,7 @@ class PairingSessionTest {
     @Test
     fun `concurrent consumption allows only one winner`() {
         val futureTime = System.currentTimeMillis() + 60000L
-        val session = PairingSession("1", "token", "1234-5678", futureTime)
+        val session = PairingSession("1", "token", futureTime)
 
         val threadCount = 20
         val executor = Executors.newFixedThreadPool(threadCount)

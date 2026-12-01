@@ -483,10 +483,10 @@ internal fun OnDemandDetailScreen(detail: CatalogDetail, controller: DesktopCont
     val downloadNotice = downloads?.notice?.collectAsState()?.value
     val downloadError = downloads?.error?.collectAsState()?.value
     val info = detail.series
+    val canResume = saved != null && (detail.kind == CatalogKind.MOVIES || detail.lastPlayedSeason != null)
     val seasons = remember(info) { info?.let(OnDemandPlayback::seasons).orEmpty() }
     var season by rememberSaveable(detail.kind, detail.item.id) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(detail.lastPlayedSeason) { detail.lastPlayedSeason?.let { season = it } }
-    val selectedSeason = season?.takeIf { selected -> seasons.any { it.first == selected } }
+    val selectedSeason = (season ?: detail.lastPlayedSeason)?.takeIf { selected -> seasons.any { it.first == selected } }
         ?: seasons.firstOrNull { it.first == 1 }?.first ?: seasons.firstOrNull()?.first
     val episodes = remember(info, selectedSeason) { if (info != null && selectedSeason != null)
         OnDemandPlayback.episodes(info, selectedSeason) else emptyList() }
@@ -540,13 +540,15 @@ internal fun OnDemandDetailScreen(detail: CatalogDetail, controller: DesktopCont
             if (seasonScroll.layoutInfo.visibleItemsInfo.none { it.index == index }) seasonScroll.scrollToItem(index)
         }
     }
-    LaunchedEffect(detail.loading, selectedSeason, episodes, detail.lastPlayedEpisodeId) {
-        if (!detail.loading && useFocus && detail.lastPlayedEpisodeId != null && episodes.isNotEmpty()) {
+    LaunchedEffect(detail.loading, selectedSeason, episodes, detail.lastPlayedEpisodeId, useFocus) {
+        if (!detail.loading && !initialFocusPlaced && detail.focusResume && selectedSeason == detail.lastPlayedSeason &&
+            episodes.any { it.id == detail.lastPlayedEpisodeId }) {
             val index = episodeFocusIndex + 2 // Metadata and season heading precede episode rows.
             withFrameNanos { }
             if (scroll.layoutInfo.visibleItemsInfo.none { it.index == index }) scroll.scrollToItem(index)
             withFrameNanos { }
-            runCatching { episodesFocus.requestFocus() }
+            if (useFocus) runCatching { episodesFocus.requestFocus() }
+            initialFocusPlaced = true
         } else if (!detail.loading && useFocus && !initialFocusPlaced &&
             (detail.kind == CatalogKind.MOVIES || episodes.isNotEmpty())) {
             initialFocusPlaced = true
@@ -584,7 +586,7 @@ internal fun OnDemandDetailScreen(detail: CatalogDetail, controller: DesktopCont
                 Surface(Modifier.width(if (compact) 160.dp else 208.dp).fillMaxHeight(), color = palette.surface.copy(alpha = .55f),
                     shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("TEMPORADAS", Modifier.padding(8.dp), color = palette.primary,
+                        Text("Temporadas", Modifier.padding(8.dp), color = palette.primary,
                             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black)
                         Box(Modifier.weight(1f)) {
                             LazyColumn(state = seasonScroll, modifier = Modifier.fillMaxSize().padding(end = 8.dp),
@@ -643,19 +645,19 @@ internal fun OnDemandDetailScreen(detail: CatalogDetail, controller: DesktopCont
                                 val firstEpisode = episodes.firstOrNull()
                                 Button(onClick = {
                                     when {
-                                        saved != null -> controller.catalog.resumePlayback()
+                                        canResume -> controller.catalog.resumePlayback()
                                         detail.kind == CatalogKind.MOVIES -> controller.catalog.playMovie()
                                         selectedSeason != null && firstEpisode != null -> controller.catalog.playEpisode(selectedSeason, firstEpisode)
                                     }
-                                }, enabled = if (saved != null) !detail.loading &&
+                                }, enabled = if (canResume) !detail.loading &&
                                     (detail.kind == CatalogKind.MOVIES || detail.series != null)
                                     else detail.kind == CatalogKind.MOVIES || !detail.loading && detail.series != null && firstEpisode != null,
                                     modifier = Modifier.heightIn(min = 48.dp).focusRequester(playFocus)) {
                                     Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(8.dp))
-                                    Text(if (saved != null) "CONTINUAR · ${watchTime(saved.positionMs)}"
+                                    Text(if (canResume && saved != null) "Continuar · ${watchTime(saved.positionMs)}"
                                         else if (detail.kind == CatalogKind.SERIES && firstEpisode != null)
-                                            "ASSISTIR · T${selectedSeason} E${firstEpisode.episodeNum ?: 1}"
-                                        else "ASSISTIR", maxLines = 1)
+                                            "Assistir · T${selectedSeason} E${firstEpisode.episodeNum ?: 1}"
+                                        else "Assistir", maxLines = 1)
                                 }
                                 trailerUrl?.let { url ->
                                     OutlinedButton({ runCatching { uriHandler.openUri(url) }.onFailure {
@@ -668,14 +670,18 @@ internal fun OnDemandDetailScreen(detail: CatalogDetail, controller: DesktopCont
                                     OutlinedButton(controller::downloadMovie, Modifier.heightIn(min = 48.dp),
                                         enabled = !detail.loading && downloadProgress == null && downloaded?.status != DesktopDownloadStatus.COMPLETED) {
                                         Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp))
-                                        Text(if (downloadProgress?.key == downloaded?.key && downloadProgress != null) "BAIXANDO…"
-                                            else if (downloaded?.status == DesktopDownloadStatus.COMPLETED) "BAIXADO" else "BAIXAR")
+                                        Text(if (downloadProgress?.key == downloaded?.key && downloadProgress != null) "Baixando…"
+                                            else if (downloaded?.status == DesktopDownloadStatus.COMPLETED) "Baixado" else "Baixar")
                                     }
                                 }
                             }
                             if (detail.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (detail.focusResume && detail.lastPlayedEpisodeId != null && detail.lastPlayedSeason == null) {
+                                Text("O episódio salvo não está mais disponível. Escolha outro episódio abaixo.",
+                                    color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
                             Text(plot, color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
-                                maxLines = if (showFullPlot) Int.MAX_VALUE else if (compact) 3 else 4,
+                                maxLines = if (showFullPlot) Int.MAX_VALUE else if (compact || detail.kind == CatalogKind.SERIES) 2 else 4,
                                 overflow = TextOverflow.Ellipsis,
                                 onTextLayout = { if (!showFullPlot) plotOverflows = it.hasVisualOverflow })
                             if (plotOverflows || showFullPlot) TextButton({ showFullPlot = !showFullPlot }) {

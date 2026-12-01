@@ -14,6 +14,7 @@ import rsv.squitv.data.model.*
 import kotlinx.serialization.json.Json
 import rsv.squitv.desktop.liveCategoryScope
 import rsv.squitv.shared.account.FavoriteCloudSession
+import rsv.squitv.shared.catalog.RecentContentDetails
 
 class ServerProblem(message: String) : IOException(message)
 
@@ -23,6 +24,8 @@ class XtreamClient(private val client: OkHttpClient = OkHttpClient.Builder()
     .callTimeout(45, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     .also(rsv.squitv.shared.network.AppDns::register)) : AutoCloseable {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    private val movieDetails = RecentContentDetails<XtreamVodInfo>(32)
+    private val seriesDetails = RecentContentDetails<XtreamSeriesInfo>(16)
 
     suspend fun catalogCategories(credentials: ServerCredentials, series: Boolean): List<LiveCategory> =
         XtreamCatalogParser.categories(request(credentials, if (series) "get_series_categories" else "get_vod_categories"))
@@ -33,13 +36,28 @@ class XtreamClient(private val client: OkHttpClient = OkHttpClient.Builder()
     suspend fun series(credentials: ServerCredentials, categoryId: String?): List<XtreamSeries> =
         json.decodeFromString(request(credentials, "get_series", categoryId))
 
-    suspend fun movieInfo(credentials: ServerCredentials, id: Int): XtreamVodInfo =
-        cloudCatalog(credentials)?.catalogDetail("movie", id, XtreamVodInfo.serializer())
+    suspend fun movieInfo(credentials: ServerCredentials, id: Int, refresh: Boolean = false): XtreamVodInfo {
+        val account = requireNotNull(liveCategoryScope(credentials))
+        if (!refresh) movieDetails.get(account, id)?.let { return it }
+        val detail = cloudCatalog(credentials)?.catalogDetail("movie", id, XtreamVodInfo.serializer())
             ?: json.decodeFromString(request(credentials, "get_vod_info", itemParameter = "vod_id" to id))
+        if (detail.info != null || detail.movieData != null) movieDetails.put(account, id, detail)
+        return detail
+    }
 
-    suspend fun seriesInfo(credentials: ServerCredentials, id: Int): XtreamSeriesInfo =
-        cloudCatalog(credentials)?.catalogDetail("series", id, XtreamSeriesInfo.serializer())
+    suspend fun seriesInfo(credentials: ServerCredentials, id: Int, refresh: Boolean = false): XtreamSeriesInfo {
+        val account = requireNotNull(liveCategoryScope(credentials))
+        if (!refresh) seriesDetails.get(account, id)?.let { return it }
+        val detail = cloudCatalog(credentials)?.catalogDetail("series", id, XtreamSeriesInfo.serializer())
             ?: json.decodeFromString(request(credentials, "get_series_info", itemParameter = "series_id" to id))
+        if (detail.episodes.orEmpty().values.any { it.isNotEmpty() }) seriesDetails.put(account, id, detail)
+        return detail
+    }
+
+    fun clearContentDetails() {
+        movieDetails.clear()
+        seriesDetails.clear()
+    }
 
     suspend fun login(credentials: ServerCredentials): ServerAccount =
         XtreamCatalogParser.account(request(credentials), credentials.username, System.currentTimeMillis() / 1000)

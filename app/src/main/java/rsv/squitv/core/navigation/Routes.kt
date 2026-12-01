@@ -25,7 +25,8 @@ sealed interface Route {
     data class VodDetail(
         val vodId: Int,
         val vodName: String,
-        val icon: String? = null
+        val icon: String? = null,
+        val container: String? = null,
     ) : Route
 
     @Serializable
@@ -35,7 +36,8 @@ sealed interface Route {
     data class SeriesDetail(
         val seriesId: Int,
         val seriesName: String,
-        val cover: String? = null
+        val cover: String? = null,
+        val focusResume: Boolean = false,
     ) : Route
 
     @Serializable

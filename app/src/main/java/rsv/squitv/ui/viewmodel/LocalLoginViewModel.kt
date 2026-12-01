@@ -36,6 +36,6 @@ class LocalLoginViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        pairingRepository.stopPairingSession()
+        pairingRepository.stopPairingSession(finishReply = true)
     }
 }

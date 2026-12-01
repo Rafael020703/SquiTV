@@ -145,7 +145,25 @@ fun LivePlayerCard(name: String, programme: String, expanded: Boolean,
     }
 }
 
-/** Shared VOD control overlay card container matching LivePlayerCard's 16dp rounded border and gradient styling. */
+@Composable
+fun VodPlayerHeading(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
+    Column(modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+            color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        subtitle?.takeIf { it.isNotBlank() && it != title }?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = .78f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+fun Modifier.vodControlsSurface(background: Color): Modifier {
+    val shape = RoundedCornerShape(22.dp)
+    return background(background.copy(alpha = .94f), shape)
+        .border(1.dp, Color.White.copy(alpha = .14f), shape)
+}
+
+/** Bottom controls for on-demand playback. */
 @Composable
 fun VodPlayerCard(
     background: Color,
@@ -154,20 +172,15 @@ fun VodPlayerCard(
     actions: @Composable () -> Unit,
     extraControls: (@Composable ColumnScope.() -> Unit)? = null
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(12.dp)
-            .background(
-                Brush.verticalGradient(listOf(Color.Transparent, background.copy(alpha = 0.95f))),
-                RoundedCornerShape(16.dp)
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        timeline()
-        actions()
-        extraControls?.invoke(this)
+    Box(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.BottomCenter) {
+        Column(
+            Modifier.widthIn(max = 980.dp).fillMaxWidth().vodControlsSurface(background)
+                .padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            timeline()
+            actions()
+            extraControls?.invoke(this)
+        }
     }
 }

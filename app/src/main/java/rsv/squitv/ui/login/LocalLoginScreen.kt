@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import rsv.squitv.R
 import rsv.squitv.core.ui.components.buttons.AppButton
+import rsv.squitv.core.ui.components.PairingInvitation
 import rsv.squitv.core.ui.theme.AppDesignSystem
 import rsv.squitv.data.pairing.PairingState
 import rsv.squitv.ui.viewmodel.LocalLoginViewModel
@@ -53,14 +54,11 @@ fun LocalLoginScreen(viewModel: LocalLoginViewModel, onBack: () -> Unit) {
                 fontSize = 25.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Text(stringResource(R.string.local_login_instructions), color = colors.textSecondary,
                 textAlign = TextAlign.Center)
-            if (ready) {
-                Text("http://$ip:$port", modifier = Modifier.fillMaxWidth()
-                    .background(colors.background, AppDesignSystem.shapes.medium).padding(16.dp),
-                    color = colors.primary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center)
-                Text(stringResource(R.string.local_login_code), color = colors.textSecondary, fontSize = 12.sp)
-                Text(session?.pairingCode.orEmpty(), color = colors.textPrimary,
-                    fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+            if (ready) session?.let {
+                PairingInvitation(it.invitationUrl(ip),
+                    copyLabel = stringResource(R.string.local_login_copy_link),
+                    copiedLabel = stringResource(R.string.local_login_link_copied),
+                    qrDescription = stringResource(R.string.local_login_qr))
             }
             Text(stringResource(message), textAlign = TextAlign.Center,
                 color = if (status == PairingState.ERROR || retry) colors.warning else colors.textSecondary)

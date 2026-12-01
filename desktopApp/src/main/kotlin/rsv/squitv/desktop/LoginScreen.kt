@@ -38,6 +38,43 @@ import rsv.squitv.shared.xtream.ProviderServers
 
 @Composable
 internal fun LoginForm(state: DesktopState, controller: DesktopController, modifier: Modifier) {
+    if (state.page == DesktopPage.LOCAL_LOGIN) {
+        DesktopLocalLoginScreen(controller, modifier)
+        return
+    }
+    if (state.page == DesktopPage.IPTV_LOGIN) {
+        Box(modifier) {
+            IptvLoginForm(state, controller, Modifier.fillMaxSize())
+            if (!state.busy) TextButton(controller::home, Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                Text("Métodos de entrada")
+            }
+        }
+        return
+    }
+    var showAccount by remember { mutableStateOf(false) }
+    Box(modifier) {
+        PortalAtmosphere(Modifier.matchParentSize())
+        rsv.squitv.core.ui.components.LoginMethodSelector(
+            onIptv = controller::openIptvLogin,
+            onAccount = { showAccount = true },
+            onLocal = controller::openLocalLogin,
+            modifier = Modifier.fillMaxSize(),
+            enabled = !state.busy && !showAccount,
+            error = state.error,
+        )
+        if (state.busy) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+    }
+    if (showAccount) rsv.squitv.core.ui.components.AccountPilotEntry(
+        enabled = !state.busy, openImmediately = true,
+        onClosed = { showAccount = false },
+        onEnterIptv = { showAccount = false; controller.openIptvLogin() },
+    ) { credentials ->
+        controller.connect("", credentials.username, credentials.password, remember = true, linkedLogin = credentials)
+    }
+}
+
+@Composable
+private fun IptvLoginForm(state: DesktopState, controller: DesktopController, modifier: Modifier) {
     val saved = state.savedCredentials ?: state.debugLoginDefaults
     var address by rememberSaveable(saved) {
         mutableStateOf(saved?.baseUrl?.takeUnless { it in controller.availableDns }.orEmpty())
@@ -86,13 +123,7 @@ internal fun LoginForm(state: DesktopState, controller: DesktopController, modif
                 Box {
                 Column(Modifier.verticalScroll(formScroll).padding(26.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("BEM-VINDO DE VOLTA!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
-                    rsv.squitv.core.ui.components.AccountPilotEntry(!state.busy && !state.restoring) { credentials ->
-                        controller.connect("", credentials.username, credentials.password, rememberAccount,
-                            linkedLogin = credentials)
-                    }
-                    Text("Ou entre com seu acesso IPTV", style = MaterialTheme.typography.bodySmall,
-                        color = palette.onSurfaceVariant)
+                    Text("Entrar no servidor IPTV", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     OutlinedTextField(username, { username = it }, label = { Text("USUÁRIO") },
                         leadingIcon = { Icon(Icons.Rounded.Person, null, Modifier.size(20.dp)) },
                         shape = RoundedCornerShape(16.dp), colors = fieldColors,
@@ -113,12 +144,12 @@ internal fun LoginForm(state: DesktopState, controller: DesktopController, modif
                         keyboardActions = KeyboardActions(onDone = { if (!state.busy) connect() }))
                     HorizontalDivider(color = palette.outline.copy(alpha = 0.4f))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("SERVIDOR DNS", style = MaterialTheme.typography.labelSmall, color = palette.primary,
+                        Text("Servidor IPTV", style = MaterialTheme.typography.labelSmall, color = palette.primary,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = controller::testDns, enabled = !state.testingDns) {
                             Icon(Icons.Rounded.NetworkCheck, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.testingDns) "Verificando…" else "Testar DNS",
+                            Text(if (state.testingDns) "Verificando…" else "Testar servidores",
                                 style = MaterialTheme.typography.labelSmall)
                         }
                     }

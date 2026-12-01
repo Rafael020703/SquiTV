@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import rsv.squitv.shared.account.CloudProfile
+import rsv.squitv.shared.account.CloudSyncStatus
 import rsv.squitv.shared.account.FavoriteCloudClient
 import rsv.squitv.shared.account.FavoriteLocalStore
 
@@ -48,6 +49,7 @@ private fun FavoriteCloudDialog(
     modifier: Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val connection by client.status.collectAsState()
     var profiles by remember { mutableStateOf<List<CloudProfile>>(emptyList()) }
     var selected by remember { mutableStateOf<CloudProfile?>(null) }
     var boundId by remember { mutableStateOf<String?>(null) }
@@ -138,6 +140,11 @@ private fun FavoriteCloudDialog(
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Text("Lista local · ${local.label}")
+                when (connection) {
+                    CloudSyncStatus.UNAVAILABLE -> Text("Conta Squi TV indisponível. As alterações ficam neste aparelho e serão sincronizadas quando o serviço voltar.")
+                    CloudSyncStatus.SIGN_IN_REQUIRED -> Text("Entre novamente com a Conta Squi TV para retomar a sincronização. O acesso ao IPTV continua disponível.")
+                    else -> Unit
+                }
                 if (busy) Text("Aguarde…")
                 success?.let { Text(it) }
                 if (!loaded && !busy) {

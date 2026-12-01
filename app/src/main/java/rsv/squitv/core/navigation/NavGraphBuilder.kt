@@ -165,9 +165,13 @@ fun NavGraphBuilder.appNavGraph(
             categoryViewModel = catViewModel,
             libraryViewModel = libraryViewModel,
             settingsViewModel = settingsViewModel,
-            onVodClick = { streamId, name, icon ->
-                appController.navigate(Route.VodDetail(streamId, name, icon))
-            }
+            onVodClick = { item ->
+                appController.navigate(Route.VodDetail(item.id.toInt(), item.name, item.icon, item.containerExtension))
+            },
+            onResumeMovie = { item ->
+                appController.navigate(Route.Player(item.id.toInt(), item.name, "movie",
+                    container = item.containerExtension, streamIcon = item.icon))
+            },
         )
     }
 
@@ -195,8 +199,8 @@ fun NavGraphBuilder.appNavGraph(
             categoryViewModel = catViewModel,
             libraryViewModel = libraryViewModel,
             settingsViewModel = settingsViewModel,
-            onSeriesClick = { streamId, name, icon ->
-                appController.navigate(Route.SeriesDetail(streamId, name, icon))
+            onSeriesClick = { streamId, name, icon, focusResume ->
+                appController.navigate(Route.SeriesDetail(streamId, name, icon, focusResume))
             }
         )
     }
@@ -214,6 +218,7 @@ fun NavGraphBuilder.appNavGraph(
             seriesId = route.seriesId,
             seriesName = route.seriesName,
             cover = route.cover,
+            focusResume = route.focusResume,
             onBack = { appController.goBack() },
             onPlayEpisode = { streamId, name, container ->
                 appController.navigate(
@@ -229,7 +234,10 @@ fun NavGraphBuilder.appNavGraph(
             },
             onActorClick = { actor -> appController.navigate(Route.ActorDetail(actor)) },
             onGenreClick = { genre -> appController.navigate(Route.Series(rsv.squitv.domain.model.ContentCategories.genreId(genre), "series")) },
-            onDirectorClick = { director -> appController.navigate(Route.ActorDetail(director)) }
+            onDirectorClick = { director -> appController.navigate(Route.ActorDetail(director)) },
+            onSimilarClick = { item ->
+                appController.navigate(Route.SeriesDetail(item.id.toInt(), item.name, item.icon))
+            },
         )
     }
 
@@ -239,6 +247,7 @@ fun NavGraphBuilder.appNavGraph(
             vodId = route.vodId,
             vodName = route.vodName,
             icon = route.icon,
+            initialContainer = route.container,
             viewModel = mainViewModel,
             onBack = { appController.goBack() },
             onPlay = { id, name, container ->
@@ -246,7 +255,10 @@ fun NavGraphBuilder.appNavGraph(
             },
             onActorClick = { actor -> appController.navigate(Route.ActorDetail(actor)) },
             onGenreClick = { genre -> appController.navigate(Route.Movies(rsv.squitv.domain.model.ContentCategories.genreId(genre), "movie")) },
-            onDirectorClick = { director -> appController.navigate(Route.ActorDetail(director)) }
+            onDirectorClick = { director -> appController.navigate(Route.ActorDetail(director)) },
+            onSimilarClick = { item ->
+                appController.navigate(Route.VodDetail(item.id.toInt(), item.name, item.icon, item.containerExtension))
+            },
         )
     }
 

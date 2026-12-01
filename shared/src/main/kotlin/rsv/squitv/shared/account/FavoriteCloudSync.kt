@@ -9,12 +9,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -168,17 +172,25 @@ object FavoriteCloudSession {
     }
 }
 
+enum class CloudSyncStatus { CHECKING, AVAILABLE, UNAVAILABLE, SIGN_IN_REQUIRED }
+
 class FavoriteCloudClient internal constructor(
     private val token: String,
     val scopeId: String,
     private val validUntil: Long = System.currentTimeMillis() + 11 * 60 * 60 * 1000L,
+    private val sessionKey: String? = null,
 ) {
-    @Serializable private class StoredSession(val token: String, val scopeId: String, val validUntil: Long)
+    @Serializable private class StoredSession(
+        val token: String,
+        val scopeId: String,
+        val validUntil: Long,
+        val sessionKey: String? = null,
+    )
 
-    fun encodeForProtectedStorage(): String = Json.encodeToString(StoredSession(token, scopeId, validUntil))
+    fun encodeForProtectedStorage(): String = Json.encodeToString(StoredSession(token, scopeId, validUntil, sessionKey))
 
     internal fun sameSession(other: FavoriteCloudClient): Boolean =
-        token == other.token && scopeId == other.scopeId && validUntil == other.validUntil
+        token == other.token && scopeId == other.scopeId && validUntil == other.validUntil && sessionKey == other.sessionKey
 
     companion object {
         fun storedLinkId(encoded: String?): String? {
@@ -190,10 +202,86 @@ class FavoriteCloudClient internal constructor(
         internal fun restore(encoded: String?): FavoriteCloudClient? {
             if (encoded.isNullOrBlank() || encoded.length > 2048) return null
             val session = runCatching { Json.decodeFromString<StoredSession>(encoded) }.getOrNull() ?: return null
-            if (session.validUntil <= System.currentTimeMillis() || session.token.length !in 30..512 ||
+            if (session.token.length !in 30..512 ||
+                (session.sessionKey != null && !session.sessionKey.matches(Regex("[A-Za-z0-9_-]{43}"))) ||
                 !session.scopeId.matches(Regex("[a-f0-9-]{36}"))) return null
-            return FavoriteCloudClient(session.token, session.scopeId, session.validUntil)
+            return FavoriteCloudClient(session.token, session.scopeId, session.validUntil, session.sessionKey)
         }
+    }
+
+    private data class Access(val token: String, val validUntil: Long)
+    private val sessionLock = Mutex()
+    private var access = Access(token, validUntil)
+    private var sessionExpired = false
+    private val mutableStatus = MutableStateFlow(CloudSyncStatus.CHECKING)
+    val status = mutableStatus.asStateFlow()
+    @Volatile private var nextDetailProbeAtNs = System.nanoTime()
+
+    private suspend fun executeSync(request: Request, responseLimit: Long = 64 * 1024): Pair<Int, JsonObject> {
+        val result = try {
+            AccountPilot.execute(request, responseLimit)
+        } catch (rejected: AccountPilot.LoginRejected) {
+            if (rejected.reason == AccountPilot.LoginFailure.UNAVAILABLE) {
+                markUnavailable()
+            }
+            throw rejected
+        }
+        if (result.first in 500..599) markUnavailable()
+        if (result.first == 200) {
+            mutableStatus.value = CloudSyncStatus.AVAILABLE
+            nextDetailProbeAtNs = System.nanoTime()
+        }
+        return result
+    }
+
+    private fun markUnavailable() {
+        mutableStatus.value = CloudSyncStatus.UNAVAILABLE
+        nextDetailProbeAtNs = System.nanoTime() + 30_000_000_000L
+    }
+
+    private suspend fun sessionRequest(mode: String, key: String): Pair<Int, JsonObject> =
+        executeSync(Request.Builder()
+            .url(AccountPilot.SESSION_URL.toHttpUrl().newBuilder().addQueryParameter("mode", mode).build())
+            .header("Authorization", "SquiSession " + key)
+            .post("".toRequestBody())
+            .build())
+
+    suspend fun revokeSession() {
+        val key = sessionKey ?: return
+        tryBackgroundSync { sessionRequest("logout", key) }
+    }
+
+    private suspend fun renewAccess(entry: Boolean = false, failed: Access? = null): Access = sessionLock.withLock {
+        val expiredMessage = "A sessão de sincronização expirou. Entre novamente com a Conta Squi TV."
+        if (sessionExpired) throw IOException(expiredMessage)
+        if (!entry && failed == null && access.validUntil > System.currentTimeMillis()) return@withLock access
+        if (failed != null && failed != access) return@withLock access
+        val key = sessionKey ?: run {
+            mutableStatus.value = CloudSyncStatus.SIGN_IN_REQUIRED
+            throw IOException(expiredMessage)
+        }
+        val (status, response) = sessionRequest(if (entry) "entry" else "refresh", key)
+        if (status == 401) {
+            sessionExpired = true
+            mutableStatus.value = CloudSyncStatus.SIGN_IN_REQUIRED
+            throw IOException(expiredMessage)
+        }
+        val renewed = (response["syncToken"] as? JsonPrimitive)?.contentOrNull
+        if (status != 200 || renewed == null || renewed.length !in 30..512 ||
+            (response["syncScope"] as? JsonPrimitive)?.contentOrNull != scopeId) {
+            throw IOException("Não foi possível renovar a sessão da Conta Squi TV.")
+        }
+        Access(renewed, System.currentTimeMillis() + 11 * 60 * 60 * 1000L).also { access = it }
+    }
+
+    private suspend fun authorize(request: Request, responseLimit: Long): Pair<Int, JsonObject> {
+        val current = renewAccess()
+        suspend fun send(using: Access) = executeSync(
+            request.newBuilder().header("Authorization", "SquiSync " + using.token).build(), responseLimit,
+        )
+        val result = send(current)
+        if (result.first == 401 && sessionKey == null) mutableStatus.value = CloudSyncStatus.SIGN_IN_REQUIRED
+        return if (result.first == 401 && sessionKey != null) send(renewAccess(failed = current)) else result
     }
     @Serializable private data class ProgressBatch(val items: List<CloudProgress>)
     @Serializable private data class ProgressPage(
@@ -214,8 +302,24 @@ class FavoriteCloudClient internal constructor(
     suspend fun profiles(): List<CloudProfile> =
         json.decodeFromString<Profiles>(call("profiles", responseLimit = 96L * 1024).toString()).profiles
 
-    suspend fun profilePhoto(profileId: String): ByteArray? {
+    private val photoRequests = Semaphore(2)
+    private val profilePhotos = LinkedHashMap<Pair<String, Long>, ByteArray>(8, 0.75f, true)
+
+    suspend fun profilePhoto(profileId: String, revision: Long? = null): ByteArray? {
         require(profileId.length <= 36)
+        val key = revision?.let { profileId to it }
+        return photoRequests.withPermit {
+            if (key != null) synchronized(profilePhotos) { profilePhotos[key] }?.let { return@withPermit it }
+            val bytes = fetchProfilePhoto(profileId) ?: return@withPermit null
+            if (key != null) synchronized(profilePhotos) {
+                profilePhotos[key] = bytes
+                while (profilePhotos.size > 8) profilePhotos.remove(profilePhotos.keys.first())
+            }
+            bytes
+        }
+    }
+
+    private suspend fun fetchProfilePhoto(profileId: String): ByteArray? {
         val response = call("profiles", query = listOf("view" to "photo", "id" to profileId), responseLimit = 720L * 1024)
         val encoded = (response["photoJpeg"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
         if (encoded.length !in 1..716800) return null
@@ -231,20 +335,25 @@ class FavoriteCloudClient internal constructor(
         json.decodeFromJsonElement<CloudCatalogStatus>(catalogRequest(kind, "status")).takeIf { it.available }
     }
 
-    suspend fun <T> catalogDetail(kind: String, id: Int, serializer: DeserializationStrategy<T>): T? =
-        tryBackgroundCatalog {
-            val response = catalogRequest(kind, "detail", "id" to id.toString())
+    suspend fun <T> catalogDetail(kind: String, id: Int, serializer: DeserializationStrategy<T>): T? {
+        if (status.value == CloudSyncStatus.SIGN_IN_REQUIRED ||
+            System.nanoTime() - nextDetailProbeAtNs < 0) return null
+        return tryBackgroundCatalog {
+            val response = withTimeoutOrNull(2_500L) { catalogRequest(kind, "detail", "id" to id.toString()) }
+                ?: run {
+                    markUnavailable()
+                    return@tryBackgroundCatalog null
+                }
             if ((response["available"] as? JsonPrimitive)?.booleanOrNull != true) return@tryBackgroundCatalog null
             response["data"]?.let { json.decodeFromJsonElement(serializer, it) }
         }
+    }
 
     private suspend fun catalogRequest(kind: String, view: String, argument: Pair<String, String>? = null): JsonObject {
         val url = "https://squitv.rafael020703.shop/api/sync/catalog".toHttpUrl().newBuilder()
             .addQueryParameter("kind", kind).addQueryParameter("view", view)
             .apply { argument?.let { (name, value) -> addQueryParameter(name, value) } }.build()
-        val (status, response) = AccountPilot.execute(
-            Request.Builder().url(url).header("Authorization", "SquiSync " + token).build(), 4L * 1024 * 1024,
-        )
+        val (status, response) = authorize(Request.Builder().url(url).build(), 4L * 1024 * 1024)
         if (status != 200) throw IOException("Catálogo no servidor indisponível (HTTP $status).")
         return response
     }
@@ -272,6 +381,7 @@ class FavoriteCloudClient internal constructor(
         local: FavoriteLocalStore,
         syncCategories: Boolean = false,
     ): Unit = coroutineScope {
+        var needsEntry = sessionKey != null
         launch {
             FavoriteCloudSession.pendingProgressUpdates.debounce(15_000).collect {
                 tryBackgroundSync { syncPendingProgress(local) }
@@ -279,6 +389,10 @@ class FavoriteCloudClient internal constructor(
         }
         while (true) {
             tryBackgroundSync {
+                if (needsEntry) {
+                    renewAccess(entry = true)
+                    needsEntry = false
+                }
                 val association = local.checkpoint() ?: return@tryBackgroundSync
                 val profile = profiles().firstOrNull { it.id == association.profile } ?: return@tryBackgroundSync
                 tryBackgroundSync { sync(profile, local, allowImport = false) }
@@ -530,9 +644,9 @@ class FavoriteCloudClient internal constructor(
             after?.let { addQueryParameter("after", it.toString()) }
             query.forEach { (key, value) -> addQueryParameter(key, value) }
         }.build()
-        val request = Request.Builder().url(url).header("Authorization", "SquiSync " + token)
+        val request = Request.Builder().url(url)
         if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
-        val (status, response) = AccountPilot.execute(request.build(), responseLimit)
+        val (status, response) = authorize(request.build(), responseLimit)
         if (status == 200) return response
         if (status == 401) throw IOException("A sessão de sincronização expirou. Entre novamente com a Conta Squi TV.")
         val message = (response["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content

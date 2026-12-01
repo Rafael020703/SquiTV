@@ -197,9 +197,32 @@ A imagem debug contém Java e VLC; mova a pasta inteira, não apenas o EXE. Dado
 
 ## Dados e manutenção
 
+A entrada separa Servidor IPTV, Conta Squi TV e Rede local. Em Rede local, o app
+mostra um QR code e permite copiar o link temporário na porta 1234. O navegador na mesma rede oferece
+entrada direta IPTV ou autorização da Conta Squi TV no site seguro, com escolha
+do vínculo quando houver mais de um. O app continua responsável por validar e
+gravar a sessão. O seletor de perfis carrega a foto de cada perfil a partir do
+original disponível na SquiConta, usando o avatar local enquanto carrega.
+
 Preferências, favoritos e organização têm escopo por conta/tipo. Histórico e cache de preparação usam arquivos próprios validados, limites de tamanho e escrita atômica. Arquivo inválido não autoriza apagar dados ou atribuir IDs legados a uma conta por suposição.
 
 Com a Conta Squi TV e um perfil associado, o Windows sincroniza automaticamente favoritos, progresso novo e organização das categorias com o painel. A organização inclui ordem, categorias ocultas e modo do catálogo, quando aplicável. Configurações → Sincronizar agora mostra o resultado de cada etapa e permite escolher a organização do painel ou do aparelho se houver edições divergentes. Se a sessão expirar, o progresso novo do perfil já associado permanece na fila local até entrar novamente. O histórico anterior à associação permanece no aparelho.
+
+No checkout de 01/12/2026, `Continuar assistindo` abre filmes direto no player e séries na
+temporada e no episódio correspondentes ao progresso. Os detalhes mantêm a ação principal no
+topo, com sinopse expansível. O painel DNS em Configurações mostra o resolvedor, a seleção e a
+medição. O login apresenta os endereços IPTV como servidores.
+
+Filmes e séries consultados recentemente podem reabrir pelo cache de detalhes
+em memória, separado por conta e com validade de dois minutos. A atualização
+manual do catálogo invalida esse cache. Os detalhes usam a categoria já
+carregada para sugestões quando ela corresponde à origem do título.
+
+O login pela SquiConta persiste a sessão protegida após fechar o app. A caixa
+Lembrar minha conta no login controla as credenciais da entrada direta por IPTV.
+O cliente preserva o vínculo com a SquiConta e a fila local durante falhas temporárias.
+Detalhes e EPG têm uma espera curta pela nuvem antes de recorrer ao IPTV. A sessão renovável
+depende da migração 015 e da rota de sessão descritas em `account-service/README.md`.
 
 Configurações → Sincronizar catálogo busca no provedor as categorias e as listas completas de canais ao vivo, filmes e séries. A tela mostra qual seção está sendo atualizada e a contagem ou erro de cada seção ao concluir. Uma falha preserva os dados da seção já carregados em memória e a atualização prossegue nas outras. A atualização reutiliza o cache de metadados e a organização do perfil.
 

@@ -24,7 +24,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import rsv.squitv.shared.account.CloudProfile
+import rsv.squitv.shared.account.FavoriteCloudClient
 import rsv.squitv.shared.account.ProfileAvatar
 
 data class ProfileCardEntry(val id: String, val name: String, val avatar: String, val detail: String? = null)
@@ -39,7 +43,7 @@ fun ProfilePickerDialog(
     onEdit: (String) -> Unit,
     onCreate: (() -> Unit)?,
     onDismiss: () -> Unit,
-    photo: @Composable (String) -> ImageBitmap?,
+    photo: @Composable (ProfileCardEntry) -> ImageBitmap?,
 ) {
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
         Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
@@ -61,7 +65,7 @@ fun ProfilePickerDialog(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             ProfileAvatarBadge(profile.avatar, profile.name,
                                 Modifier.size(66.dp).then(if (profile.id == firstId) Modifier.focusRequester(focus) else Modifier),
-                                photo(profile.avatar), enabled = !busy,
+                                photo(profile), enabled = !busy,
                                 onClick = { onSelect(profile.id) })
                             Text(profile.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             val detail = if (profile.id == activeId) "Em uso" else profile.detail
@@ -84,6 +88,22 @@ fun ProfilePickerDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun remoteProfilePhoto(client: FavoriteCloudClient?, profile: CloudProfile?,
+    decode: (ByteArray) -> ImageBitmap?): ImageBitmap? {
+    if (client == null || profile?.hasPhoto != true) return null
+    return key(client, profile.id, profile.revision) {
+        produceState<ImageBitmap?>(null) {
+            try {
+                val image = client.profilePhoto(profile.id, profile.revision) ?: return@produceState
+                value = withContext(Dispatchers.IO) { decode(image) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { /* Keep the miniature while the original is unavailable. */ }
+        }.value
     }
 }
 

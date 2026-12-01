@@ -154,6 +154,19 @@ interface IptvDao {
     @Query("SELECT * FROM iptv_streams WHERE categoryId = :categoryId AND streamType = :type")
     suspend fun getStreamsByCategory(categoryId: String, type: String): List<IptvStreamEntity>
 
+    @Query("""
+        SELECT candidate.* FROM (
+            SELECT categoryId, streamType FROM iptv_streams
+            WHERE id = :id AND (streamType = :type OR (:type = 'VOD' AND streamType = 'MOVIE'))
+            ORDER BY (streamType = :type) DESC LIMIT 1
+        ) AS source
+        JOIN iptv_streams AS candidate
+            ON candidate.streamType = source.streamType AND candidate.categoryId = source.categoryId
+        WHERE candidate.id != :id AND source.categoryId != ''
+        ORDER BY candidate.id LIMIT 15
+    """)
+    suspend fun getSimilarStreams(id: Int, type: String): List<IptvStreamEntity>
+
     @Query("DELETE FROM iptv_categories")
     suspend fun deleteAllCategories()
 
@@ -289,6 +302,9 @@ interface IptvDao {
     @Query("SELECT * FROM episodes WHERE seriesId = :seriesId AND seasonNumber = :seasonNumber ORDER BY episodeNum ASC, episodeId ASC")
     suspend fun getEpisodes(seriesId: Int, seasonNumber: Int): List<EpisodeEntity>
 
+    @Query("SELECT * FROM episodes WHERE seriesId = :seriesId ORDER BY seasonNumber, episodeNum, episodeId")
+    suspend fun getEpisodesBySeries(seriesId: Int): List<EpisodeEntity>
+
     @Query("SELECT * FROM episodes WHERE streamId = :streamId LIMIT 1")
     suspend fun getEpisodeByStreamId(streamId: Int): EpisodeEntity?
 
@@ -416,7 +432,22 @@ interface IptvDao {
     @Update
     suspend fun updateStream(stream: IptvStreamEntity)
 
-    @Query("UPDATE iptv_streams SET genre = COALESCE(:genre, genre), `cast` = COALESCE(:cast, `cast`), director = COALESCE(:director, director), plot = COALESCE(:plot, plot), duration = COALESCE(:duration, duration), backdrop = COALESCE(:backdrop, backdrop), youtubeTrailer = COALESCE(:trailer, youtubeTrailer) WHERE id = :id AND (UPPER(streamType) = UPPER(:type) OR (UPPER(:type) = 'VOD' AND UPPER(streamType) = 'MOVIE') OR (UPPER(:type) = 'MOVIE' AND UPPER(streamType) = 'VOD'))")
+    @Query("""
+        UPDATE iptv_streams SET genre = COALESCE(:genre, genre), `cast` = COALESCE(:cast, `cast`),
+            director = COALESCE(:director, director), plot = COALESCE(:plot, plot),
+            duration = COALESCE(:duration, duration), backdrop = COALESCE(:backdrop, backdrop),
+            youtubeTrailer = COALESCE(:trailer, youtubeTrailer)
+        WHERE id = :id AND (UPPER(streamType) = UPPER(:type)
+            OR (UPPER(:type) = 'VOD' AND UPPER(streamType) = 'MOVIE')
+            OR (UPPER(:type) = 'MOVIE' AND UPPER(streamType) = 'VOD'))
+          AND ((:genre IS NOT NULL AND genre IS NOT :genre)
+            OR (:cast IS NOT NULL AND `cast` IS NOT :cast)
+            OR (:director IS NOT NULL AND director IS NOT :director)
+            OR (:plot IS NOT NULL AND plot IS NOT :plot)
+            OR (:duration IS NOT NULL AND duration IS NOT :duration)
+            OR (:backdrop IS NOT NULL AND backdrop IS NOT :backdrop)
+            OR (:trailer IS NOT NULL AND youtubeTrailer IS NOT :trailer))
+    """)
     suspend fun updateDetailedStreamMetadata(id: Int, type: String, genre: String?, cast: String?, director: String?, plot: String?, duration: String?, backdrop: String?, trailer: String?)
 
     @Query("UPDATE iptv_streams SET `cast` = COALESCE(:cast, `cast`), director = COALESCE(:director, director) WHERE id = :id AND streamType = :type")

@@ -11,7 +11,7 @@ import rsv.squitv.domain.model.ChannelQuality
 import rsv.squitv.core.domain.state.AppSyncProgress
 import rsv.squitv.core.domain.state.AppSyncStatus
 
-enum class DesktopPage { DASHBOARD, LIVE, MOVIES, SERIES, SETTINGS, UPDATES, SEARCH, FAVORITES, MULTIVIEW, DOWNLOADS, APP_DNS, NOTIFICATIONS }
+enum class DesktopPage { DASHBOARD, LIVE, MOVIES, SERIES, SETTINGS, UPDATES, SEARCH, FAVORITES, MULTIVIEW, DOWNLOADS, APP_DNS, NOTIFICATIONS, IPTV_LOGIN, LOCAL_LOGIN }
 internal val ALL_LIVE_CATEGORY = LiveCategory("ALL", "Todos")
 internal val RECENT_LIVE_CATEGORY = LiveCategory("RECENTS", "Adicionados recentemente")
 data class LiveSession(val sourceName: String, val channels: List<LiveChannel>, val index: Int,
@@ -101,7 +101,7 @@ class DesktopController(
         val account = mutable.value.credentials ?: return
         val key = profileDataScope(account) ?: return
         val actual = watchHistory?.continuing(key)?.firstOrNull { it.key == entry.key } ?: return
-        catalog.openSearchDetail(if (actual.series) CatalogKind.SERIES else CatalogKind.MOVIES, actual.item(), account)
+        catalog.openContinueEntry(actual, account)
     }
 
     internal fun removeContinueEntry(entry: DesktopWatchEntry) {
@@ -426,6 +426,8 @@ class DesktopController(
     }
 
     fun openAppDns() { mutable.value = mutable.value.copy(page = DesktopPage.APP_DNS) }
+    fun openIptvLogin() { mutable.value = mutable.value.copy(page = DesktopPage.IPTV_LOGIN, error = null) }
+    fun openLocalLogin() { mutable.value = mutable.value.copy(page = DesktopPage.LOCAL_LOGIN, error = null) }
 
     fun openNotifications() {
         if (mutable.value.playback != null) stopPlayback()
@@ -522,7 +524,9 @@ class DesktopController(
     }
 
     fun disconnect() {
+        val cloud = rsv.squitv.shared.account.FavoriteCloudSession.state.value?.client
         rsv.squitv.shared.account.FavoriteCloudSession.activate(null, null)
+        scope.launch { cloud?.revokeSession() }
         accountManagementJob?.cancel()
         downloads?.bind(null)
         favorites.reset(); multiView.reset(); liveIndex.reset()

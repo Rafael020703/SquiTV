@@ -368,12 +368,14 @@
     <string name="upcoming_program">Next: %1$s • %2$s</string>
     <string name="settings_backup_no_supported_items">This backup only contains retired settings. No data was changed.</string>
     <string name="local_login_title">Local network login</string>
-    <string name="local_login_instructions">On a phone or computer on the same network, open the address and check the code before sending your login.</string>
-    <string name="local_login_code">DEVICE CODE</string>
+    <string name="local_login_instructions">Scan the QR code or open the copied link on a device on the same network.</string>
+    <string name="local_login_copy_link">Copy link</string>
+    <string name="local_login_link_copied">Link copied</string>
+    <string name="local_login_qr">QR code for local network sign-in</string>
     <string name="local_login_no_network">Connect this device to the network and try again.</string>
     <string name="local_login_server_error">Unable to open the local address. Try again; another app may be using port 1234.</string>
     <string name="local_login_auth_error">Access was not confirmed. Check the browser form and try again.</string>
-    <string name="local_login_expired">The session expired. Generate a new code to continue.</string>
+    <string name="local_login_expired">The session expired. Generate a new link to continue.</string>
     <string name="local_login_authenticating">Checking access…</string>
     <string name="local_login_success">Login confirmed.</string>
     <string name="local_login_cancelled">Session ended.</string>
@@ -470,4 +472,13 @@
     <string name="account_display_name_example">Example: Rafael</string>
     <string name="account_display_name_save">Save name</string>
     <string name="active_profile_label">Profile: %1$s</string>
+    <string name="account_login_enter_iptv">Sign in with IPTV</string>
+    <string name="account_login_retry">Try again</string>
+    <string name="details_read_more">Read more</string>
+    <string name="details_read_less">Read less</string>
+    <string name="details_similar">Similar titles</string>
+    <string name="details_episode_unavailable">The saved episode is no longer available. Choose another episode below.</string>
+    <string name="login_method_title">Sign in to Squi TV</string>
+    <string name="login_method_iptv">IPTV server</string>
+    <string name="login_method_back">Sign-in methods</string>
 </resources>

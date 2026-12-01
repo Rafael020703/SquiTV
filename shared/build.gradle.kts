@@ -14,6 +14,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     api(libs.okhttp)
     implementation(libs.okhttp.dnsoverhttps)
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
 }
 

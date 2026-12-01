@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.compose.ui.unit.dp
 import rsv.squitv.R
+import rsv.squitv.domain.model.IptvItem
 import rsv.squitv.core.ui.components.buttons.AppIconButton
 import rsv.squitv.core.ui.components.navigation.AppHeader
 import rsv.squitv.core.ui.components.navigation.AppSidebar
@@ -39,7 +40,8 @@ fun MoviesScreen(
     categoryViewModel: CategoryViewModel,
     libraryViewModel: LibraryViewModel,
     settingsViewModel: SettingsViewModel,
-    onVodClick: (Int, String, String?) -> Unit
+    onVodClick: (IptvItem) -> Unit,
+    onResumeMovie: (IptvItem) -> Unit,
 ) {
     val contentRows by categoryViewModel.currentContentRows.collectAsStateWithLifecycle()
     val searchQuery by categoryViewModel.searchQuery.collectAsStateWithLifecycle()
@@ -172,7 +174,8 @@ fun MoviesScreen(
                             onItemFocused = { categoryViewModel.rememberItem(it.id) },
                             onItemClick = { item ->
                                 categoryViewModel.rememberItem(item.id, immediate = true)
-                                onVodClick(item.id.toInt(), item.name, item.icon)
+                                if (selectedCategoryId == "CONTINUE_WATCHING") onResumeMovie(item)
+                                else onVodClick(item)
                             }
                         )
                     }

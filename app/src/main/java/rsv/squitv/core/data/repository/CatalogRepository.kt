@@ -13,6 +13,7 @@ import rsv.squitv.data.model.XtreamCredentials
 import rsv.squitv.domain.model.ContentType
 import rsv.squitv.domain.model.IptvItem
 import rsv.squitv.shared.catalog.RecentlyAddedCatalog
+import rsv.squitv.shared.catalog.RecentContentDetails
 import rsv.squitv.shared.account.FavoriteCloudSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,8 @@ class CatalogRepository @Inject constructor(
     private val iptvDao: IptvDao,
     private val epgRepository: EpgRepository
 ) {
+    private val movieDetailsCache = RecentContentDetails<XtreamVodInfo>(32)
+    private val seriesDetailsCache = RecentContentDetails<XtreamSeriesInfo>(16)
 
     suspend fun getLiveCategories(credentials: XtreamCredentials, forceRefresh: Boolean = false): List<IptvCategoryEntity> {
         if (!forceRefresh) {
@@ -232,6 +235,8 @@ class CatalogRepository @Inject constructor(
 
     suspend fun clearCatalogData() = withContext(Dispatchers.IO) {
         iptvDao.deleteAllCategories()
+        movieDetailsCache.clear()
+        seriesDetailsCache.clear()
         iptvDao.deleteAllStreams()
         iptvDao.deleteAllSeasons()
         iptvDao.deleteAllEpisodes()
@@ -263,6 +268,8 @@ class CatalogRepository @Inject constructor(
     }
 
     suspend fun getVodInfo(credentials: XtreamCredentials, vodId: Int): XtreamVodInfo {
+        val account = detailAccount(credentials)
+        movieDetailsCache.get(account, vodId)?.let { return it }
         val info = cloudCatalog(credentials)?.catalogDetail("movie", vodId, XtreamVodInfo.serializer())
             ?: xtreamService.getVodInfo(credentials.username, credentials.password, vodId = vodId)
         val details = info.info
@@ -281,11 +288,22 @@ class CatalogRepository @Inject constructor(
                         trailer = details.youtubeTrailer
                     )
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Timber.e(e, "Error updating VOD metadata in Room for ID $vodId")
                 }
             }
         }
+        if (details != null || info.movieData != null) movieDetailsCache.put(account, vodId, info)
         return info
+    }
+
+    suspend fun getSimilarContent(id: Int, type: ContentType): List<IptvItem> {
+        val streamType = when (type) {
+            ContentType.MOVIE -> "VOD"
+            ContentType.SERIES -> "SERIES"
+            else -> return emptyList()
+        }
+        return iptvDao.getSimilarStreams(id, streamType).map { it.toIptvItem() }
     }
 
     suspend fun getSeriesMetadata(credentials: XtreamCredentials, seriesId: Int): XtreamSeries? {
@@ -319,12 +337,19 @@ class CatalogRepository @Inject constructor(
         }
     }
 
-    private fun cloudCatalog(credentials: XtreamCredentials) =
-        FavoriteCloudSession.catalogClient(SettingsBackupCodec.fingerprint(SettingsBackupCodec.accountKey(credentials)))
+    private fun detailAccount(credentials: XtreamCredentials) =
+        SettingsBackupCodec.fingerprint(SettingsBackupCodec.accountKey(credentials))
 
-    private suspend fun seriesDetails(credentials: XtreamCredentials, seriesId: Int): XtreamSeriesInfo =
-        cloudCatalog(credentials)?.catalogDetail("series", seriesId, XtreamSeriesInfo.serializer())
+    private fun cloudCatalog(credentials: XtreamCredentials) = FavoriteCloudSession.catalogClient(detailAccount(credentials))
+
+    private suspend fun seriesDetails(credentials: XtreamCredentials, seriesId: Int): XtreamSeriesInfo {
+        val account = detailAccount(credentials)
+        seriesDetailsCache.get(account, seriesId)?.let { return it }
+        val info = cloudCatalog(credentials)?.catalogDetail("series", seriesId, XtreamSeriesInfo.serializer())
             ?: xtreamService.getSeriesEpisodes(credentials.username, credentials.password, seriesId = seriesId)
+        if (info.episodes.orEmpty().values.any { it.isNotEmpty() }) seriesDetailsCache.put(account, seriesId, info)
+        return info
+    }
 
     fun getStreamsByCategoryPaged(categoryId: String, type: String): Flow<PagingData<IptvItem>> {
         return Pager(
@@ -438,11 +463,13 @@ class CatalogRepository @Inject constructor(
 
     suspend fun getSeriesInfo(credentials: XtreamCredentials, seriesId: Int): Pair<List<SeasonEntity>, Map<Int, List<EpisodeEntity>>> {
         val cachedSeasons = iptvDao.getSeasons(seriesId)
-        val cachedEpisodes = cachedSeasons.associate { season ->
-            season.seasonNumber to iptvDao.getEpisodes(seriesId, season.seasonNumber)
-        }
+        val cachedEpisodes = if (cachedSeasons.isEmpty()) emptyMap()
+            else iptvDao.getEpisodesBySeries(seriesId).groupBy { it.seasonNumber }
         val cloudDetails = if (cachedSeasons.isNotEmpty() && cachedEpisodes.values.flatten().any { it.image.isNullOrBlank() }) {
-            cloudCatalog(credentials)?.catalogDetail("series", seriesId, XtreamSeriesInfo.serializer())
+            val account = detailAccount(credentials)
+            seriesDetailsCache.get(account, seriesId)
+                ?: cloudCatalog(credentials)?.catalogDetail("series", seriesId, XtreamSeriesInfo.serializer())
+                    ?.also { if (it.episodes.orEmpty().values.any { rows -> rows.isNotEmpty() }) seriesDetailsCache.put(account, seriesId, it) }
         } else null
         if (cachedSeasons.isNotEmpty() && cloudDetails?.episodes.isNullOrEmpty()) {
             if (cachedEpisodes.values.any { it.isNotEmpty() }) {
@@ -462,7 +489,7 @@ class CatalogRepository @Inject constructor(
         val rawEpisodes = response.episodes ?: emptyMap()
 
         val seasonKeys = (rawSeasons.mapNotNull { it.seasonNumber } +
-            rawEpisodes.keys.mapNotNull { it.toIntOrNull() } + cachedEpisodes.keys).distinct().sorted()
+            rawEpisodes.keys.mapNotNull { it.toIntOrNull() } + cachedSeasons.map { it.seasonNumber }).distinct().sorted()
 
         seasonKeys.forEach { sn ->
             val xtreamSeason = rawSeasons.find { it.seasonNumber == sn }
@@ -488,10 +515,12 @@ class CatalogRepository @Inject constructor(
             }
             episodesMap[sn] = (refreshed + previous.values).distinctBy { it.streamId }.sortedBy { it.episodeNum }
         }
-        if (seasons.isNotEmpty()) {
-            iptvDao.insertSeasons(seasons)
-            episodesMap.values.forEach { iptvDao.insertEpisodes(it) }
+        if (seasons != cachedSeasons) iptvDao.insertSeasons(seasons)
+        val changedEpisodes = episodesMap.flatMap { (season, rows) ->
+            val previous = cachedEpisodes[season].orEmpty().associateBy { it.streamId }
+            rows.filter { previous[it.streamId] != it }
         }
+        if (changedEpisodes.isNotEmpty()) iptvDao.insertEpisodes(changedEpisodes)
         return Pair(seasons.sortedBy { it.seasonNumber }, episodesMap)
     }
 

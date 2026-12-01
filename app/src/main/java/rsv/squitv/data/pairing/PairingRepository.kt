@@ -6,11 +6,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import rsv.squitv.core.domain.interactor.AuthManager
 import rsv.squitv.data.model.XtreamCredentials
 import rsv.squitv.data.repository.SettingsRepository
+import rsv.squitv.shared.account.AccountPilot
+import rsv.squitv.shared.xtream.ProviderServers
+import rsv.squitv.shared.xtream.ServerAccountException
+import rsv.squitv.shared.xtream.XtreamCatalogParser
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,13 +53,15 @@ class PairingRepository @Inject constructor(
 
         val server = LocalPairingServer(
             port = LocalPairingServer.DEFAULT_PAIRING_PORT,
+            bindAddress = _localIp.value,
             onLoginSubmitted = { username, password, token ->
                 handleLoginSubmission(username, password, token)
             },
             getSessionStatus = {
-                _currentSession.value
+                _currentSession.value ?: session.takeIf { it.isUsed.get() }
             },
-            getPairingState = { _serverStatus.value }
+            getPairingState = { _serverStatus.value },
+            onLinkedLogin = { linked, token -> handleLoginSubmission(linked.username, linked.password, token, linked) },
         )
         pairingServer = server
 
@@ -94,12 +99,15 @@ class PairingRepository @Inject constructor(
         }
     }
 
-    fun stopPairingSession() {
+    fun stopPairingSession(finishReply: Boolean = false) {
         serverStartupJob?.cancel()
         serverStartupJob = null
         expiryJob?.cancel()
         expiryJob = null
-        pairingServer?.stop()
+        val server = pairingServer
+        if (finishReply && server != null && _currentSession.value?.isUsed?.get() == true) {
+            repositoryScope.launch { delay(LocalPairingServer.SUCCESS_REPLY_WINDOW_MS); server.stop() }
+        } else server?.stop()
         pairingServer = null
         _currentSession.value = null
         _serverPort.value = 0
@@ -124,7 +132,8 @@ class PairingRepository @Inject constructor(
         return true
     }
 
-    private suspend fun handleLoginSubmission(username: String, password: String, token: String): LocalPairingServer.LoginResult {
+    private suspend fun handleLoginSubmission(username: String, password: String, token: String,
+        linked: AccountPilot.LinkedLogin? = null): LocalPairingServer.LoginResult {
         val session = _currentSession.value
         if (session == null || session.isExpired()) {
             _serverStatus.value = PairingState.EXPIRED
@@ -140,38 +149,46 @@ class PairingRepository @Inject constructor(
         _serverStatus.value = PairingState.AUTHENTICATING
 
         try {
-            val settings = settingsRepository.settingsFlow.first()
-            val baseUrl = settings.credentials?.baseUrl ?: "http://ded30.com/"
-
-            val credentials = XtreamCredentials(username.trim(), password, baseUrl)
-            val response = authManager.login(credentials)
-
-            if (_currentSession.value?.sessionId != session.sessionId || session.isExpired()) {
-                return LocalPairingServer.LoginResult.Error("Sessão encerrada. Abra um novo login no aparelho.")
-            }
-            if (response.userInfo?.auth == 1) {
-                settingsRepository.saveCredentials(credentials)
-                session.isUsed.set(true)
-                _serverStatus.value = PairingState.SUCCESS
-                Timber.i("Login via rede local realizado com sucesso para usuário: %s", username)
-                
-                repositoryScope.launch {
-                    delay(1000)
-                    if (_currentSession.value?.sessionId == session.sessionId) stopPairingSession()
+            for (baseUrl in ProviderServers.loginCandidates("", null)) {
+                if (_currentSession.value !== session || session.isExpired()) {
+                    return LocalPairingServer.LoginResult.Error("Sessão encerrada. Abra um novo login no aparelho.")
                 }
-
+                val credentials = XtreamCredentials(username.trim(), password, baseUrl)
+                val response = try {
+                    withTimeoutOrNull(10_000) { authManager.login(credentials) } ?: continue
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { continue }
+                val user = response.userInfo
+                XtreamCatalogParser.validateProviderLogin(user?.auth?.toString(), user?.status,
+                    user?.expDate?.toLongOrNull(), System.currentTimeMillis() / 1000)
+                if (_currentSession.value !== session || !session.tryConsume())
+                    return LocalPairingServer.LoginResult.Error("Sessão encerrada. Abra um novo login no aparelho.")
+                try {
+                    settingsRepository.saveCredentials(credentials, linked?.displayName,
+                        linked?.favoriteClient?.encodeForProtectedStorage())
+                } catch (failure: Exception) {
+                    session.isUsed.set(false)
+                    throw failure
+                }
+                _serverStatus.value = PairingState.SUCCESS
+                repositoryScope.launch {
+                    delay(LocalPairingServer.SUCCESS_REPLY_WINDOW_MS)
+                    if (_currentSession.value === session) stopPairingSession()
+                }
                 return LocalPairingServer.LoginResult.Success
-            } else {
-                _serverStatus.value = PairingState.ERROR
-                val msg = response.userInfo?.message ?: "Credenciais inválidas"
-                return LocalPairingServer.LoginResult.Error(msg)
             }
+            _serverStatus.value = PairingState.ERROR
+            return LocalPairingServer.LoginResult.Error("O servidor IPTV não respondeu. Tente novamente.")
+        } catch (failure: ServerAccountException) {
+            if (_currentSession.value === session) _serverStatus.value = PairingState.ERROR
+            return LocalPairingServer.LoginResult.Error(failure.message ?: "Confira as credenciais IPTV.")
         } catch (e: CancellationException) {
             if (_currentSession.value?.sessionId == session.sessionId) _serverStatus.value = PairingState.WAITING
             throw e
         } catch (e: Exception) {
             if (_currentSession.value?.sessionId == session.sessionId) _serverStatus.value = PairingState.ERROR
-            Timber.e(e, "Erro no login via rede local")
+            Timber.w("Falha no login pela rede local: %s", e.javaClass.simpleName)
             return LocalPairingServer.LoginResult.Error("Falha ao autenticar no servidor. Você pode tentar novamente.")
         } finally {
             authenticationMutex.unlock()

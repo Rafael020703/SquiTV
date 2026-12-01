@@ -219,41 +219,12 @@ class LibraryViewModel @Inject constructor(
         return catalogRepository.getSeriesMetadata(creds, seriesId)
     }
 
-    fun getSimilarContent(item: IptvItem): StateFlow<List<IptvItem>> {
-        val similarFlow = MutableStateFlow<List<IptvItem>>(emptyList())
-        viewModelScope.launch {
-            try {
-                val settings = settingsRepository.settingsFlow.first()
-                val creds = settings.credentials ?: return@launch
-                val streamId = item.id.toInt()
-                val streams = catalogRepository.getStreamsByIds(listOf(streamId))
-                val mainStream = streams.firstOrNull { it.streamType.lowercase() == item.type.toString() } ?: return@launch
-                
-                val similarItems = when(item.type) {
-                    ContentType.MOVIE -> {
-                        val info = catalogRepository.getVodInfo(creds, streamId).info
-                        catalogRepository.getVodStreams(creds, mainStream.categoryId)
-                            .filter { it.streamId.toString() != item.id }
-                            .take(15)
-                            .map { stream ->
-                                IptvItem(stream.streamId.toString(), stream.name ?: "", stream.streamIcon, ContentType.MOVIE, categoryId = stream.categoryId)
-                            }
-                    }
-                    ContentType.SERIES -> {
-                        catalogRepository.getSeries(creds, mainStream.categoryId)
-                            .filter { it.seriesId.toString() != item.id }
-                            .take(15)
-                            .map { s ->
-                                IptvItem(s.seriesId.toString(), s.name ?: "", s.cover, ContentType.SERIES, categoryId = s.categoryId)
-                            }
-                    }
-                    else -> emptyList()
-                }
-                similarFlow.value = similarItems
-            } catch (e: Exception) {
-                Timber.e(e, "Error fetching similar content")
-            }
-        }
-        return similarFlow.asStateFlow()
+    suspend fun getSimilarContent(id: Int, type: ContentType): List<IptvItem> = try {
+        catalogRepository.getSimilarContent(id, type)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Timber.e(failure, "Error loading similar content")
+        emptyList()
     }
 }

@@ -16,7 +16,6 @@ enum class PairingState {
 data class PairingSession(
     val sessionId: String,
     val token: String,
-    val pairingCode: String,
     val expirationTime: Long,
     val isUsed: AtomicBoolean = AtomicBoolean(false)
 ) {
@@ -29,15 +28,17 @@ data class PairingSession(
         return isUsed.compareAndSet(false, true)
     }
 
+    fun invitationUrl(localIp: String): String =
+        "http://$localIp:${LocalPairingServer.DEFAULT_PAIRING_PORT}/#$token"
+
     companion object {
         private val secureRandom = SecureRandom()
 
         fun generate(): PairingSession {
             val sessionId = generateRandomHex(16)
             val token = generateRandomHex(32)
-            val pairingCode = generatePairingCode()
             val expirationTime = System.currentTimeMillis() + 5 * 60 * 1000L // 5 minutes
-            return PairingSession(sessionId, token, pairingCode, expirationTime)
+            return PairingSession(sessionId, token, expirationTime)
         }
 
         private fun generateRandomHex(byteCount: Int): String {
@@ -46,10 +47,5 @@ data class PairingSession(
             return bytes.joinToString("") { "%02x".format(it) }
         }
 
-        private fun generatePairingCode(): String {
-            val part1 = (1000 + secureRandom.nextInt(9000))
-            val part2 = (1000 + secureRandom.nextInt(9000))
-            return "$part1-$part2"
-        }
     }
 }

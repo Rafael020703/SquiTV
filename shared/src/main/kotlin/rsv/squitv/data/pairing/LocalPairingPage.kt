@@ -1,14 +1,10 @@
 package rsv.squitv.data.pairing
 
 /** Self-contained page: works on the LAN without fonts, CDNs or an installed phone app. */
-internal object LocalPairingPage {
-    fun render(session: PairingSession?): String = template
-        .replace("__TOKEN__", escape(session?.token.orEmpty()))
-        .replace("__CODE__", escape(session?.pairingCode.orEmpty()))
+object LocalPairingPage {
+    fun render(session: PairingSession?, supportsAccount: Boolean = true): String = template
+        .replace("__ACCOUNT_HIDDEN__", if (supportsAccount) "" else "hidden")
         .replace("__REMAINING__", ((session?.expirationTime ?: 0L) - System.currentTimeMillis()).coerceAtLeast(0L).toString())
-
-    private fun escape(value: String) = value.replace("&", "&amp;").replace("\"", "&quot;")
-        .replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;")
 
     private val template = """
 <!doctype html>
@@ -42,6 +38,7 @@ input:focus{border-color:var(--accent)}input::placeholder{color:#738194}.passwor
 [hidden]{display:none!important}.privacy{font-size:12px;color:var(--muted);margin:17px 0 0}.footer{border-top:1px solid var(--line);padding-top:18px;color:var(--muted);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:16px}
 .address{display:flex;align-items:center;gap:12px;min-width:0}.address code{overflow-wrap:anywhere;font-size:12px}.copy{min-height:38px;padding:6px 11px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--text);font-size:12px}.copy:focus-visible{outline-offset:2px}
 #copyHelp{display:block;color:var(--muted);font-size:12px;margin-top:8px}.success-mark{width:54px;height:54px;display:grid;place-items:center;background:#173c31;color:#8de5bc;border-radius:50%;font-size:28px;margin:0 0 18px}
+.methods{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}.choice{padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--text)}.choice[aria-pressed=true]{border-color:var(--accent)}#accountGrant{margin:16px 0}#accountGrant a{color:var(--accent)}#links{display:grid;gap:8px;margin-top:12px}
 @media(max-width:820px){.content{grid-template-columns:1fr;gap:24px;max-width:480px;margin:auto;padding:36px 0}.intro h1{font-size:32px;max-width:none}.steps{display:none}.lead{font-size:14px}.card{padding:24px}.footer{max-width:480px;margin:auto;align-items:flex-start;flex-direction:column}.shell{padding:24px}.connection{font-size:11px}.brand{font-size:21px}}
 @media(max-width:380px){.shell{padding:18px}.connection{border:0;padding:0}.card{padding:20px}.brand svg{width:36px;height:36px}}
 @media(prefers-reduced-motion:no-preference){button{transition:background .15s}}
@@ -54,18 +51,25 @@ input:focus{border-color:var(--accent)}input::placeholder{color:#738194}.passwor
 <div>Squi <span>TV</span></div></div><div class="connection"><span class="dot"></span>Rede local</div></header>
 <main class="content">
 <section class="intro"><div class="eyebrow">Login à distância</div><h1>Seu acesso.<br>Na tela da TV.</h1>
-<p class="lead">Digite os dados da sua conta aqui. O Squi TV recebe e verifica o acesso no aparelho que abriu esta página.</p>
-<ol class="steps"><li><span class="step">1</span>Use a mesma rede da TV ou do aparelho de destino.</li><li><span class="step">2</span>Confira se o código ao lado é o mesmo da tela.</li><li><span class="step">3</span>Envie seus dados e acompanhe a confirmação.</li></ol></section>
+<p class="lead">Escolha como entrar no aparelho conectado à sua rede.</p>
+<ol class="steps"><li><span class="step">1</span>Use a mesma rede do aparelho de destino.</li><li><span class="step">2</span>Abra esta página pelo QR code ou pelo link do app.</li><li><span class="step">3</span>Confirme o acesso e volte para a tela do Squi TV.</li></ol></section>
 <section class="card" aria-labelledby="formTitle">
 <div class="success-mark" id="successMark" hidden aria-hidden="true">✓</div>
-<h2 id="formTitle">Conectar ao Squi TV</h2><p class="subtitle" id="subtitle">Use o usuário e a senha da sua conta.</p>
-<div class="session" id="session"><div><small>Código exibido no aparelho</small><strong id="pairCode">__CODE__</strong></div><span class="timer" id="timer" aria-label="Tempo restante"></span></div>
-<form id="loginForm" method="post" action="/pair/login" data-remaining="__REMAINING__">
-<input type="hidden" name="token" id="token" value="__TOKEN__">
+<h2 id="formTitle">Conectar ao Squi TV</h2><p class="subtitle" id="subtitle">Escolha o método de entrada.</p>
+<div class="methods" id="methods">
+<button type="button" class="choice" id="iptvMode" aria-pressed="false">Servidor IPTV</button>
+<button type="button" class="choice" id="accountMode" aria-pressed="false" __ACCOUNT_HIDDEN__>Conta Squi TV</button>
+</div>
+<div class="session" id="session"><small>Tempo restante</small><span class="timer" id="timer" aria-label="Tempo restante"></span></div>
+<form id="loginForm" method="post" action="/pair/login" data-remaining="__REMAINING__" hidden>
+<fieldset id="iptvFields" style="border:0;padding:0;margin:0" hidden>
 <label for="username">Usuário</label><input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="512" placeholder="Seu usuário" enterkeyhint="next">
 <label for="password">Senha</label><div class="password"><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="512" placeholder="Sua senha" enterkeyhint="go"><button type="button" class="reveal" id="reveal" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button></div>
+</fieldset>
 <button type="submit" id="submitBtn" class="primary">Conectar aparelho</button>
 </form>
+<div id="accountGrant" hidden><p>Código de autorização <strong id="userCode"></strong></p><a id="authorize" target="_blank" rel="noopener noreferrer">Autorizar no site Squi TV</a></div>
+<div id="links" hidden></div>
 <p id="message" role="status" aria-live="polite" hidden></p>
 <p class="privacy" id="privacy">Mantenha a tela de login aberta no aparelho. Use apenas uma rede de confiança.</p>
 <noscript>Ative o JavaScript no navegador para enviar o login.</noscript>
@@ -78,30 +82,39 @@ input:focus{border-color:var(--accent)}input::placeholder{color:#738194}.passwor
 'use strict';
 var el=function(id){return document.getElementById(id);};
 var form=el('loginForm'), submit=el('submitBtn'), pending=false, finished=false, expired=false;
-var expires=Date.now()+Number(form.getAttribute('data-remaining')), pollTimer;
+var expires=Date.now()+Number(form.getAttribute('data-remaining')), pollTimer, mode='', accountStarted=false, choicesKey='';
+var fragment=window.location.hash.slice(1);
+var token=/^[a-f0-9]{64}$/.test(fragment)?fragment:'';
 el('currentUrl').textContent=window.location.origin+window.location.pathname;
+el('copyBtn').disabled=!token;
+function choose(selected){if(pending||finished||expired)return;mode=selected;form.hidden=false;el('iptvFields').disabled=mode!=='iptv';el('iptvFields').hidden=mode!=='iptv';el('accountGrant').hidden=mode!=='account'||!accountStarted;el('links').hidden=mode!=='account'||!choicesKey;el('password').value='';el('iptvMode').setAttribute('aria-pressed',String(mode==='iptv'));el('accountMode').setAttribute('aria-pressed',String(mode==='account'));submit.hidden=mode==='account'&&accountStarted;submit.textContent=mode==='iptv'?'Conectar aparelho':'Preparar autorização';el('message').hidden=true;(mode==='iptv'?el('username'):submit).focus();}
+el('iptvMode').onclick=function(){choose('iptv');};
+el('accountMode').onclick=function(){choose('account');};
 function message(text,kind){el('message').hidden=false;el('message').textContent=text;el('message').setAttribute('data-kind',kind||'');}
-function expire(){if(finished||pending)return;expired=true;submit.disabled=true;submit.textContent='Sessão encerrada';message('Abra o login pela rede local no aparelho e acesse o novo endereço para tentar novamente.','error');clearInterval(pollTimer);}
-function success(){finished=true;pending=false;clearInterval(pollTimer);form.hidden=true;el('session').hidden=true;el('privacy').hidden=true;el('successMark').hidden=false;el('formTitle').textContent='Aparelho conectado';el('subtitle').textContent='Continue na tela do Squi TV. Você já pode fechar esta página.';message('Login confirmado pelo aparelho.','success');el('password').value='';}
-function tick(){if(finished)return;var remaining=Math.max(0,Math.ceil((expires-Date.now())/1000));el('timer').textContent=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');if(remaining===0||!el('token').value)expire();}
+function expire(){if(finished||pending)return;expired=true;el('iptvMode').disabled=true;el('accountMode').disabled=true;submit.disabled=true;submit.textContent='Sessão encerrada';message('Escaneie o QR code no aparelho ou abra o link completo para tentar novamente.','error');clearInterval(pollTimer);}
+function success(){finished=true;pending=false;clearInterval(pollTimer);form.hidden=true;el('methods').hidden=true;el('accountGrant').hidden=true;el('links').hidden=true;el('session').hidden=true;el('privacy').hidden=true;el('successMark').hidden=false;el('formTitle').textContent='Aparelho conectado';el('subtitle').textContent='Continue na tela do Squi TV. Você já pode fechar esta página.';message('Login confirmado pelo aparelho.','success');el('password').value='';}
+function tick(){if(finished)return;var remaining=Math.max(0,Math.ceil((expires-Date.now())/1000));el('timer').textContent=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');if(remaining===0||!token)expire();}
 el('reveal').addEventListener('click',function(){var showing=el('password').type==='password';el('password').type=showing?'text':'password';this.textContent=showing?'Ocultar':'Mostrar';this.setAttribute('aria-label',showing?'Ocultar senha':'Mostrar senha');this.setAttribute('aria-pressed',String(showing));});
 el('copyBtn').addEventListener('click',async function(){
-var button=this,text=el('currentUrl').textContent,copied=false;
+var button=this,text=window.location.origin+window.location.pathname+'#'+token,copied=false;
 try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);copied=true;}}catch(e){}
 if(!copied){var field=document.createElement('textarea');field.value=text;field.style.position='fixed';field.style.opacity='0';document.body.appendChild(field);field.focus();field.select();try{copied=document.execCommand('copy');}catch(e){}field.remove();button.focus();}
 if(copied){button.textContent='Copiado';el('copyHelp').hidden=true;setTimeout(function(){button.textContent='Copiar endereço';},1800);}
-else{el('copyHelp').hidden=false;el('copyHelp').textContent='Selecione o endereço acima para copiar manualmente.';var range=document.createRange();range.selectNodeContents(el('currentUrl'));window.getSelection().removeAllRanges();window.getSelection().addRange(range);}
+else{el('copyHelp').hidden=false;el('copyHelp').textContent='Selecione o link acima para copiar manualmente.';el('currentUrl').textContent=text;var range=document.createRange();range.selectNodeContents(el('currentUrl'));window.getSelection().removeAllRanges();window.getSelection().addRange(range);}
 });
-async function poll(){if(pending||finished||expired||document.hidden)return;try{var response=await fetch('/pair/status?token='+encodeURIComponent(el('token').value),{cache:'no-store'});if(!response.ok)return;var data=await response.json();if(data.status==='SUCCESS')success();else if(data.status==='EXPIRED')expire();}catch(e){}}
+async function selectLink(slot){if(pending||expired)return;pending=true;try{var p=new URLSearchParams({token:token,slot:String(slot)});var r=await fetch('/pair/link',{method:'POST',body:p,cache:'no-store'});var data=await r.json();if(r.ok&&data.success)success();else message(data.error||'Não foi possível abrir o vínculo.','error');}catch(e){message('Confira o aparelho antes de tentar novamente.','error');}finally{pending=false;}}
+function showChoices(choices){var key=JSON.stringify(choices);if(key!==choicesKey){choicesKey=key;el('links').replaceChildren();choices.forEach(function(link){var button=document.createElement('button');button.type='button';button.className='choice';button.textContent=link.username;button.onclick=function(){selectLink(link.slot);};el('links').appendChild(button);});}el('links').hidden=false;el('accountGrant').hidden=true;message('Escolha o vínculo IPTV que deseja usar.');}
+async function poll(){if(pending||finished||expired||document.hidden)return;try{var response=await fetch('/pair/status',{headers:{'X-Squi-Pairing':token},cache:'no-store'});if(!response.ok)return;var data=await response.json();if(data.status==='SUCCESS')success();else if(data.status==='EXPIRED')expire();else if(mode==='account'&&data.choices)showChoices(data.choices);else if(mode==='account'&&data.accountError){accountStarted=false;choicesKey='';el('links').hidden=true;el('accountGrant').hidden=true;submit.hidden=false;submit.textContent='Tentar novamente';message(data.accountError,'error');}}catch(e){}}
 form.addEventListener('submit',async function(event){
 event.preventDefault();if(pending||finished||expired)return;if(!form.reportValidity())return;
-var body=new URLSearchParams(new FormData(form));pending=true;submit.disabled=true;submit.textContent='Verificando acesso…';message('O aparelho está verificando seus dados. Aguarde.');
+var body=new URLSearchParams(new FormData(form));body.set('token',token);pending=true;submit.disabled=true;submit.textContent='Verificando acesso…';message('O aparelho está verificando seus dados. Aguarde.');
 var controller=window.AbortController?new AbortController():null;
 var timeout=setTimeout(function(){if(controller)controller.abort();},50000);
 try{
-var response=await fetch('/pair/login',{method:'POST',body:body,signal:controller?controller.signal:undefined,cache:'no-store'});
+var response=await fetch(mode==='account'?'/pair/account':'/pair/login',{method:'POST',body:body,signal:controller?controller.signal:undefined,cache:'no-store'});
 var data=await response.json();
 if(response.ok&&data.success){success();return;}
+if(response.ok&&mode==='account'&&data.url&&data.userCode){accountStarted=true;submit.hidden=true;submit.disabled=false;el('authorize').href=data.url;el('userCode').textContent=data.userCode;el('accountGrant').hidden=false;message('Abra o site, entre na Conta Squi TV, confirme o código e volte para esta página.');return;}
 pending=false;message(data.error||'Não foi possível entrar. Confira os dados e tente novamente.','error');
 if(response.status===410||response.status===403){expire();}else{submit.disabled=false;submit.textContent='Tentar novamente';el('password').focus();}
 }catch(e){pending=false;submit.disabled=false;submit.textContent='Tentar novamente';message('Não foi possível confirmar a conexão. Confira a tela do aparelho e a rede antes de tentar novamente.','error');}

@@ -23,10 +23,12 @@ class LocalPairingHttpTest {
     @After fun close() { repository?.stopPairingSession(); server?.stop() }
 
     private data class Reply(val code: Int, val text: String, val length: Int)
-    private fun request(port: Int, path: String, body: String? = null): Reply {
-        val connection = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+    private fun request(port: Int, path: String, body: String? = null, host: String = "127.0.0.1",
+        statusToken: String? = null): Reply {
+        val connection = URL("http://$host:$port$path").openConnection() as HttpURLConnection
         connection.connectTimeout = 3000
         connection.readTimeout = 6000
+        statusToken?.let { connection.setRequestProperty("X-Squi-Pairing", it) }
         if (body != null) {
             connection.requestMethod = "POST"
             connection.doOutput = true
@@ -68,6 +70,10 @@ class LocalPairingHttpTest {
         val calls = AtomicInteger()
         val port = start { _, _, _ -> calls.incrementAndGet(); LocalPairingServer.LoginResult.Success }
         assertEquals(403, request(port, "/pair/login", form("test", "wrong")).code)
+        assertEquals(403, request(port, "/pair/login", form("test", "")).code)
+        assertTrue(request(port, "/pair/status", statusToken = session.token).text.contains("WAITING"))
+        assertTrue(request(port, "/pair/status").text.contains("EXPIRED"))
+        assertFalse(request(port, "/").text.contains(session.token))
         session = session.copy(expirationTime = 1)
         assertEquals(410, request(port, "/pair/login", form("test")).code)
         session = PairingSession.generate().also { it.isUsed.set(true) }
@@ -87,7 +93,8 @@ class LocalPairingHttpTest {
         val settings = mock(SettingsRepository::class.java)
         `when`(settings.settingsFlow).thenReturn(flowOf(SettingsRepository.AppSettings(
             null, lastSyncTimestamp = 0L, syncIntervalHours = 24)))
-        val credentials = XtreamCredentials("usuário", " senha + ç ", "http://ded30.com/")
+        val credentials = XtreamCredentials("usuário", " senha + ç ",
+            rsv.squitv.shared.xtream.ProviderServers.loginCandidates("", null).first())
         `when`(auth.login(credentials)).thenReturn(
             XtreamResponse(userInfo = UserInfo(auth = 0, message = "Dados inválidos")),
             XtreamResponse(userInfo = UserInfo(auth = 1)))
@@ -96,21 +103,26 @@ class LocalPairingHttpTest {
         withTimeout(5000) { while (repository!!.serverPort.value == 0) delay(10) }
         session = repository!!.currentSession.value!!
         val port = repository!!.serverPort.value
-        assertEquals(400, request(port, "/pair/login", form(" senha + ç ")).code)
+        val host = repository!!.localIp.value
+        assertEquals(400, request(port, "/pair/login", form(" senha + ç "), host).code)
         assertFalse(session.isUsed.get())
-        assertEquals(200, request(port, "/pair/login", form(" senha + ç ")).code)
+        assertEquals(200, request(port, "/pair/login", form(" senha + ç "), host).code)
         assertTrue(session.isUsed.get())
         verify(settings, times(1)).saveCredentials(credentials)
     }
     @Test fun pageIsSelfContainedAndExportsAVisualPreview() {
-        val html = LocalPairingPage.render(PairingSession.generate())
+        val pageSession = PairingSession.generate()
+        val html = LocalPairingPage.render(pageSession)
         assertTrue(html.contains("document.execCommand('copy')"))
         assertTrue(html.contains("aria-pressed"))
         assertTrue(html.contains("method=\"post\" action=\"/pair/login\""))
-        assertTrue(html.contains("/pair/status?token="))
+        assertTrue(html.contains("X-Squi-Pairing"))
         assertFalse(html.contains("squitv://"))
         assertFalse(html.contains("fonts.googleapis"))
         assertFalse(html.contains("__TOKEN__"))
+        assertFalse(html.contains(pageSession.token))
+        assertFalse(html.contains("Código do aparelho"))
+        assertTrue(html.contains("/pair/account"))
         val output = File("build/reports/local-pairing/index.html")
         output.parentFile?.mkdirs()
         output.writeText(html)

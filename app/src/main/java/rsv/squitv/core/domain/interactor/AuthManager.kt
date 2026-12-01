@@ -65,6 +65,7 @@ class AuthManager @Inject constructor(
     }
 
     fun logout() {
+        val cloud = rsv.squitv.shared.account.FavoriteCloudSession.state.value?.client
         rsv.squitv.shared.account.FavoriteCloudSession.activate(null, null)
         DebugLogger.log(
             level = DebugLevel.INFO,
@@ -76,6 +77,7 @@ class AuthManager @Inject constructor(
         _sessionStatus.value = SessionStatus.UNKNOWN
         managerScope.launch {
             settingsRepository.clearCredentials()
+            cloud?.revokeSession()
             Timber.i("AuthManager: Logout completed. Persistent storage cleared.")
         }
     }

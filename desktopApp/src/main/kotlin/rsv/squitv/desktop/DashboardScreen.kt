@@ -54,6 +54,21 @@ private fun desktopProfilePhoto(avatar: String?): androidx.compose.ui.graphics.I
     }.getOrNull()
 }
 
+private fun decodeProfilePhoto(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
+    javax.imageio.stream.MemoryCacheImageInputStream(bytes.inputStream()).use { input ->
+        val readers = javax.imageio.ImageIO.getImageReaders(input)
+        if (!readers.hasNext()) return@use null
+        val reader = readers.next()
+        try {
+            reader.input = input
+            if (reader.getWidth(0) !in 1..1080 || reader.getHeight(0) !in 1..1080) return@use null
+            val params = reader.defaultReadParam.apply {
+                if (reader.getWidth(0) >= 720) setSourceSubsampling(2, 2, 0, 0)
+            }
+            reader.read(0, params).toComposeImageBitmap()
+        } finally { reader.dispose() }
+    }
+
 @Composable
 internal fun Dashboard(state: DesktopState, controller: DesktopController, store: DesktopPreferencesStore, modifier: Modifier) {
     val preferences by store.state.collectAsState()
@@ -75,19 +90,9 @@ internal fun Dashboard(state: DesktopState, controller: DesktopController, store
         produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
             if (cloud == null || profileForPhoto?.hasPhoto != true) return@produceState
             try {
-                val bytes = cloud.client.profilePhoto(profileForPhoto.id) ?: return@produceState
+                val bytes = cloud.client.profilePhoto(profileForPhoto.id, profileForPhoto.revision) ?: return@produceState
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    javax.imageio.stream.MemoryCacheImageInputStream(bytes.inputStream()).use { input ->
-                        val readers = javax.imageio.ImageIO.getImageReaders(input)
-                        if (!readers.hasNext()) return@use null
-                        val reader = readers.next()
-                        try {
-                            reader.input = input
-                            if (reader.getWidth(0) != 1080 || reader.getHeight(0) != 1080) return@use null
-                            val params = reader.defaultReadParam.apply { setSourceSubsampling(2, 2, 0, 0) }
-                            reader.read(0, params).toComposeImageBitmap()
-                        } finally { reader.dispose() }
-                    }
+                    decodeProfilePhoto(bytes)
                 }
             } catch (failure: kotlinx.coroutines.CancellationException) {
                 throw failure
@@ -139,7 +144,12 @@ internal fun Dashboard(state: DesktopState, controller: DesktopController, store
             onEdit = { id -> editAppearance = cloudProfiles.firstOrNull { it.id == id }; editing = true; showProfiles = false },
             onCreate = { editAppearance = null; editing = true; showProfiles = false },
             onDismiss = { showProfiles = false },
-            photo = { desktopProfilePhoto(it) },
+            photo = { entry ->
+                val profile = cloudProfiles.firstOrNull { it.id == entry.id }
+                val original = if (entry.id == profileAppearance?.id) activePhoto else null
+                original ?: rsv.squitv.core.ui.components.remoteProfilePhoto(cloud.client, profile, ::decodeProfilePhoto)
+                    ?: desktopProfilePhoto(entry.avatar)
+            },
         )
     }
     if (editing && cloud != null) {

@@ -179,7 +179,11 @@ private fun runApplication() {
                         catalog.playback != null -> controller.catalog.stopPlayback()
                         catalog.detail != null -> controller.catalog.closeDetail()
                         current.page == DesktopPage.APP_DNS -> {
-                            if (current.account == null) controller.home() else controller.openSettings()
+                            if (current.account == null) controller.openIptvLogin() else controller.openSettings()
+                        }
+                        current.account == null && current.page in setOf(DesktopPage.IPTV_LOGIN, DesktopPage.LOCAL_LOGIN) -> {
+                            if (current.busy) controller.cancelConnection()
+                            controller.home()
                         }
                         current.page == DesktopPage.DOWNLOADS && current.account == null -> controller.home()
                         current.account != null && current.page == DesktopPage.UPDATES -> controller.openSettings()
@@ -328,7 +332,12 @@ private fun DesktopScreenContent(state: DesktopState, controller: DesktopControl
                 TextButton(controller::cancelConnection) { Text("Cancelar") }
             }
         } else if (state.account == null) {
-            screens.SaveableStateProvider("login") { LoginForm(state, controller, Modifier.weight(1f)) }
+            screens.SaveableStateProvider("login") {
+                Box(Modifier.weight(1f).fillMaxWidth().directionalNavigation()) {
+                    LoginForm(state, controller, Modifier.fillMaxSize())
+                    LocalWindowDragArea.current(Modifier.align(Alignment.TopCenter).fillMaxWidth(0.65f).height(24.dp)) {}
+                }
+            }
         } else if (catalog.detail != null && state.page == DesktopPage.DASHBOARD) {
             val detail = requireNotNull(catalog.detail)
             screens.SaveableStateProvider("detail-${detail.kind}-${detail.item.id}") { OnDemandDetailScreen(detail, controller, preferences) }

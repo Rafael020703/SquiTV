@@ -2,7 +2,8 @@ package rsv.squitv.data.pairing
 
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import timber.log.Timber
+import kotlinx.coroutines.sync.Mutex
+import rsv.squitv.shared.account.AccountPilot
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -13,17 +14,26 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Semaphore
 
 class LocalPairingServer(
     private val port: Int = DEFAULT_PAIRING_PORT,
     private val onLoginSubmitted: suspend (username: String, password: String, token: String) -> LoginResult,
     private val getSessionStatus: () -> PairingSession?,
-    private val getPairingState: () -> PairingState = { PairingState.WAITING }
+    private val getPairingState: () -> PairingState = { PairingState.WAITING },
+    private val onLinkedLogin: (suspend (AccountPilot.LinkedLogin, String) -> LoginResult)? = null,
+    private val bindAddress: String? = null,
 ) {
     private var serverSocket: ServerSocket? = null
     private val isRunning = AtomicBoolean(false)
     private var serverJob: Job? = null
     private val serverScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val clients = Semaphore(12)
+    private val loginMutex = Mutex()
+    private val accountMutex = Mutex()
+    @Volatile private var accountJob: Job? = null
+    @Volatile private var accountSelection: AccountPilot.LoginResult.Choose? = null
+    @Volatile private var accountError: String? = null
     var actualPort: Int = 0
         private set
     val isBound: Boolean get() = serverSocket?.isBound == true && serverSocket?.isClosed == false
@@ -33,12 +43,20 @@ class LocalPairingServer(
         data class Error(val message: String) : LoginResult
     }
 
-    suspend fun start(): Int = withContext(Dispatchers.IO) {
-        if (isRunning.get()) return@withContext actualPort
+    suspend fun start(): Int = try {
+        withContext(Dispatchers.IO) { bindListener() }
+    } catch (cancelled: CancellationException) {
+        stop()
+        throw cancelled
+    }
+
+    @Synchronized
+    private fun bindListener(): Int {
+        if (isRunning.get()) return actualPort
         val listener = ServerSocket()
         try {
             listener.reuseAddress = true
-            listener.bind(InetSocketAddress(port))
+            listener.bind(if (bindAddress == null) InetSocketAddress(port) else InetSocketAddress(bindAddress, port))
         } catch (failure: Exception) {
             runCatching { listener.close() }
             throw failure
@@ -53,20 +71,27 @@ class LocalPairingServer(
                     val client = listener.accept()
                     // Admitted requests can finish their reply when successful login closes the screen.
                     // Read/authentication deadlines bound their lifetime; the repository checks session identity.
-                    serverScope.launch { handleClient(client) }
-                } catch (e: Exception) {
-                    if (isRunning.get()) Timber.w(e, "Erro ao aceitar conexão local")
+                    if (clients.tryAcquire()) {
+                        serverScope.launch {
+                            try { handleClient(client) } finally { clients.release() }
+                        }
+                    } else client.close()
+                } catch (_: java.io.IOException) {
+                    break
                 }
             }
         }
-        actualPort
+        return actualPort
     }
 
+    @Synchronized
     fun stop() {
         if (!isRunning.getAndSet(false)) return
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
         serverJob?.cancel()
+        accountJob?.cancel()
+        accountSelection = null
         actualPort = 0
     }
 
@@ -82,28 +107,44 @@ class LocalPairingServer(
                 val target = request[1]
                 val path = target.substringBefore('?')
                 var length = 0
+                var statusToken: String? = null
                 var count = 0
                 while (true) {
                     val line = readLine(input) ?: return
                     if (line.isEmpty()) break
                     require(++count <= 50)
                     if (line.startsWith("Content-Length:", true)) length = line.substringAfter(':').trim().toInt()
+                    if (line.startsWith("X-Squi-Pairing:", true)) statusToken = line.substringAfter(':').trim()
                 }
                 when {
-                    method == "GET" && path == "/" -> respond(output, 200, "text/html", LocalPairingPage.render(getSessionStatus()))
+                    method == "GET" && path == "/" -> respond(output, 200, "text/html", LocalPairingPage.render(getSessionStatus(), onLinkedLogin != null))
                     method == "GET" && path == "/pair/status" -> {
                         val session = getSessionStatus()
-                        val token = parseUrlEncoded(target.substringAfter('?', ""))["token"]
                         val status = when {
-                            session == null || (token != null && token != session.token) -> "EXPIRED"
+                            session == null || statusToken != session.token -> "EXPIRED"
                             session.isUsed.get() -> "SUCCESS"
                             session.isExpired() -> "EXPIRED"
                             getPairingState() == PairingState.AUTHENTICATING -> "AUTHENTICATING"
                             else -> "WAITING"
                         }
-                        json(output, 200, buildJsonObject { put("status", status) })
+                        json(output, 200, buildJsonObject {
+                            put("status", status)
+                            if (session != null && statusToken == session.token && status == "WAITING") {
+                                accountError?.let { put("accountError", it) }
+                                accountSelection?.let { selection ->
+                                    putJsonArray("choices") {
+                                        selection.choices.forEach { choice ->
+                                            add(buildJsonObject {
+                                                put("slot", choice.slot)
+                                                put("username", choice.username)
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        })
                     }
-                    method == "POST" && path == "/pair/login" -> {
+                    method == "POST" && path in setOf("/pair/login", "/pair/account", "/pair/link") -> {
                         require(length in 1..16384)
                         val bytes = ByteArray(length)
                         var offset = 0
@@ -121,13 +162,13 @@ class LocalPairingServer(
                             session == null || session.isExpired() -> error(output, 410, "Sessão expirada. Abra um novo login no aparelho.")
                             token.isBlank() || session.token != token -> error(output, 403, "Sessão inválida. Confira o endereço exibido no aparelho.")
                             session.isUsed.get() -> error(output, 409, "Este aparelho já foi conectado.")
-                            username.isBlank() || password.isBlank() -> error(output, 400, "Preencha o usuário e a senha.")
+                            path == "/pair/account" -> startAccount(output, session)
+                            path == "/pair/link" -> selectAccount(output, session, params["slot"]?.toIntOrNull())
+                            username.isBlank() || password.isBlank() || username.length > 512 || password.length > 512 ->
+                                error(output, 400, "Preencha o usuário e a senha.")
                             else -> {
-                                val result = withTimeout(45_000L) { onLoginSubmitted(username, password, token) }
-                                when (result) {
-                                    LoginResult.Success -> json(output, 200, buildJsonObject { put("success", true) })
-                                    is LoginResult.Error -> error(output, 400, result.message)
-                                }
+                                val result = submit(session) { onLoginSubmitted(username, password, token) }
+                                reply(output, result)
                             }
                         }
                     }
@@ -140,10 +181,85 @@ class LocalPairingServer(
                 throw e
             } catch (_: IllegalArgumentException) {
                 error(output, 400, "Requisição inválida.")
-            } catch (e: Exception) {
-                Timber.w(e, "Erro na conexão HTTP local")
-            }
+            } catch (_: java.io.IOException) { /* The other device closed the local connection. */ }
         }
+    }
+
+    private suspend fun startAccount(output: OutputStream, session: PairingSession) {
+        if (onLinkedLogin == null) return error(output, 404, "Método não disponível.")
+        if (!accountMutex.tryLock()) return error(output, 409, "Aguarde a autorização anterior.")
+        try {
+            if (accountJob?.isActive == true) return error(output, 409, "A autorização já está em andamento.")
+            accountSelection = null
+            val grant = try {
+                AccountPilot.begin()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return error(output, 400, "A Conta Squi TV está indisponível. Tente entrar com IPTV.")
+            }
+            if (getSessionStatus() != session || session.isExpired() || !isRunning.get())
+                return error(output, 410, "Sessão encerrada.")
+            accountError = null
+            accountJob = serverScope.launch {
+                try {
+                    when (val result = AccountPilot.awaitLinkedLogin(grant)) {
+                        is AccountPilot.LoginResult.Choose -> accountSelection = result
+                        is AccountPilot.LoginResult.Connected -> when (val login = finishAccount(result.credentials, session)) {
+                            is LoginResult.Error -> accountError = login.message
+                            LoginResult.Success -> Unit
+                        }
+                        null -> accountError = "A autorização expirou ou foi recusada."
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    accountError = "A conexão ao IPTV demorou. Tente novamente."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    accountError = "Não foi possível entrar pela Conta Squi TV. Tente novamente."
+                }
+            }
+            json(output, 200, buildJsonObject {
+                put("url", grant.browserUrl)
+                put("userCode", grant.userCode)
+            })
+        } finally { accountMutex.unlock() }
+    }
+
+    private suspend fun selectAccount(output: OutputStream, session: PairingSession, slot: Int?) {
+        val selection = accountSelection ?: return error(output, 400, "Abra uma nova autorização.")
+        if (slot == null || selection.choices.none { it.slot == slot }) return error(output, 400, "Vínculo inválido.")
+        val result = try {
+            submit(session) {
+                val linked = AccountPilot.selectLink(selection, slot)
+                requireNotNull(onLinkedLogin)(linked, session.token)
+            }
+        } catch (_: AccountPilot.LinkSelectionExpired) {
+            accountSelection = null
+            val message = "A escolha expirou. Abra uma nova autorização."
+            accountError = message
+            LoginResult.Error(message)
+        } catch (_: AccountPilot.LoginRejected) {
+            LoginResult.Error("Não foi possível abrir o vínculo. Tente novamente.")
+        }
+        reply(output, result)
+    }
+
+    private suspend fun finishAccount(linked: AccountPilot.LinkedLogin, session: PairingSession): LoginResult =
+        submit(session) { requireNotNull(onLinkedLogin)(linked, session.token) }
+
+    private suspend fun submit(session: PairingSession, action: suspend () -> LoginResult): LoginResult {
+        if (!loginMutex.tryLock()) return LoginResult.Error("Uma verificação já está em andamento.")
+        return try {
+            if (getSessionStatus() != session || session.isExpired() || session.isUsed.get())
+                LoginResult.Error("Sessão encerrada. Abra um novo login no aparelho.")
+            else withTimeout(45_000L) { action() }
+        } finally { loginMutex.unlock() }
+    }
+
+    private fun reply(output: OutputStream, result: LoginResult) = when (result) {
+        LoginResult.Success -> json(output, 200, buildJsonObject { put("success", true) })
+        is LoginResult.Error -> error(output, 400, result.message)
     }
 
     private fun readLine(input: BufferedInputStream): String? {
@@ -187,6 +303,7 @@ class LocalPairingServer(
 
     companion object {
         const val DEFAULT_PAIRING_PORT = 1234
+        const val SUCCESS_REPLY_WINDOW_MS = 20_000L
         fun getLocalIpAddress(): String {
             try {
                 val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
@@ -198,7 +315,7 @@ class LocalPairingServer(
                         }
                     }
                 }
-            } catch (e: Exception) { Timber.w(e, "Erro ao obter endereço local") }
+            } catch (_: java.net.SocketException) {}
             return "127.0.0.1"
         }
     }

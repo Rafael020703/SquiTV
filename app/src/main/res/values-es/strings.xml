@@ -368,12 +368,14 @@
     <string name="upcoming_program">A continuación: %1$s • %2$s</string>
     <string name="settings_backup_no_supported_items">Esta copia solo contiene ajustes retirados. No se modificaron datos.</string>
     <string name="local_login_title">Acceso por red local</string>
-    <string name="local_login_instructions">En un teléfono u ordenador de la misma red, abre la dirección y comprueba el código antes de enviar tus datos.</string>
-    <string name="local_login_code">CÓDIGO DEL DISPOSITIVO</string>
+    <string name="local_login_instructions">Escanea el código QR o abre el enlace copiado en un dispositivo de la misma red.</string>
+    <string name="local_login_copy_link">Copiar enlace</string>
+    <string name="local_login_link_copied">Enlace copiado</string>
+    <string name="local_login_qr">Código QR para entrar por red local</string>
     <string name="local_login_no_network">Conecta este dispositivo a la red e inténtalo de nuevo.</string>
     <string name="local_login_server_error">No se pudo abrir la dirección local. Reintenta; otra aplicación puede estar usando el puerto 1234.</string>
     <string name="local_login_auth_error">No se confirmó el acceso. Revisa los datos en el navegador y reintenta.</string>
-    <string name="local_login_expired">La sesión caducó. Genera un nuevo código para continuar.</string>
+    <string name="local_login_expired">La sesión caducó. Genera un nuevo enlace para continuar.</string>
     <string name="local_login_authenticating">Verificando el acceso…</string>
     <string name="local_login_success">Acceso confirmado.</string>
     <string name="local_login_cancelled">Sesión finalizada.</string>
@@ -470,4 +472,13 @@
     <string name="account_display_name_example">Ejemplo: Rafael</string>
     <string name="account_display_name_save">Guardar nombre</string>
     <string name="active_profile_label">Perfil: %1$s</string>
+    <string name="account_login_enter_iptv">Entrar con IPTV</string>
+    <string name="account_login_retry">Volver a intentar</string>
+    <string name="details_read_more">Leer más</string>
+    <string name="details_read_less">Leer menos</string>
+    <string name="details_similar">Contenido similar</string>
+    <string name="details_episode_unavailable">El episodio guardado ya no está disponible. Elige otro episodio abajo.</string>
+    <string name="login_method_title">Entrar en Squi TV</string>
+    <string name="login_method_iptv">Servidor IPTV</string>
+    <string name="login_method_back">Métodos de acceso</string>
 </resources>

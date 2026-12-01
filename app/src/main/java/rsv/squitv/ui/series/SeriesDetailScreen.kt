@@ -1,4 +1,4 @@
-﻿package rsv.squitv.ui.series
+package rsv.squitv.ui.series
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -73,12 +74,16 @@ fun SeriesDetailScreen(
     onPlayEpisode: (Int, String, String) -> Unit,
     onActorClick: (String) -> Unit,
     onGenreClick: (String) -> Unit = {},
-    onDirectorClick: (String) -> Unit = {}
+    onDirectorClick: (String) -> Unit = {},
+    focusResume: Boolean = false,
+    onSimilarClick: (IptvItem) -> Unit = {},
 ) {
     val seasons by viewModel.seasons.collectAsStateWithLifecycle()
     val episodesMap by viewModel.episodesMap.collectAsStateWithLifecycle()
     val watchProgress by libraryViewModel.watchProgress.collectAsStateWithLifecycle()
     val selectedSeason by viewModel.selectedSeason.collectAsStateWithLifecycle()
+    val resumeEpisode by viewModel.resumeEpisode.collectAsStateWithLifecycle()
+    val resumeEpisodeUnavailable by viewModel.resumeEpisodeUnavailable.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val favorites by libraryViewModel.favorites.collectAsStateWithLifecycle()
     val credentials = mainViewModel.credentials
@@ -88,7 +93,11 @@ fun SeriesDetailScreen(
     }
 
     val windowInfo = rememberWindowInfo()
-    val similarContent by libraryViewModel.getSimilarContent(IptvItem(seriesId.toString(), seriesName, cover, ContentType.SERIES)).collectAsState()
+    val hasSeasons = seasons.isNotEmpty()
+    var similarContent by remember(seriesId, credentials) { mutableStateOf(emptyList<IptvItem>()) }
+    LaunchedEffect(seriesId, credentials, hasSeasons) {
+        if (credentials != null && hasSeasons) similarContent = libraryViewModel.getSimilarContent(seriesId, ContentType.SERIES)
+    }
 
     PortalBackground {
         SeriesDetailContent(
@@ -122,7 +131,11 @@ fun SeriesDetailScreen(
             getSeriesMetadata = { creds, id -> libraryViewModel.getSeriesMetadata(creds, id) },
             similarContent = similarContent,
             isExpanded = windowInfo.isExpanded,
-            isTv = windowInfo.isTv
+            isTv = windowInfo.isTv,
+            resumeEpisode = resumeEpisode,
+            resumeEpisodeUnavailable = resumeEpisodeUnavailable,
+            focusResume = focusResume,
+            onSimilarClick = onSimilarClick,
         )
     }
 }
@@ -152,9 +165,14 @@ fun SeriesDetailContent(
     getSeriesMetadata: suspend (XtreamCredentials, Int) -> XtreamSeries?,
     similarContent: List<IptvItem>,
     isExpanded: Boolean,
-    isTv: Boolean
+    isTv: Boolean,
+    resumeEpisode: Int? = null,
+    resumeEpisodeUnavailable: Boolean = false,
+    focusResume: Boolean = false,
+    onSimilarClick: (IptvItem) -> Unit = {},
 ) {
     val tokens = AppDesignSystem
+    var showFullPlot by remember(seriesId) { mutableStateOf(false) }
     var seriesMetadata by remember(seriesId, credentials) { mutableStateOf<XtreamSeries?>(null) }
     
     if (credentials != null && seasons.isNotEmpty()) {
@@ -186,17 +204,27 @@ fun SeriesDetailContent(
 
         val seasonsFocusRequester = remember { FocusRequester() }
         val episodesFocusRequester = remember { FocusRequester() }
-
-        LaunchedEffect(isLoading, selectedSeason, episodesMap) {
-            if (!isLoading && episodesMap[selectedSeason]?.isNotEmpty() == true) {
-                delay(500)
-                try { episodesFocusRequester.requestFocus() } catch (_: Exception) {}
+        val resumeFocusRequester = remember { FocusRequester() }
+        val episodeListState = rememberLazyListState()
+        val currentEpisodes = episodesMap[selectedSeason].orEmpty()
+        val resumeIndex = currentEpisodes.indexOfFirst { it.streamId == resumeEpisode }
+        var placedInitialFocus by remember(seriesId, focusResume) { mutableStateOf(false) }
+        LaunchedEffect(isLoading, currentEpisodes, resumeIndex) {
+            if (isLoading || currentEpisodes.isEmpty() || placedInitialFocus) return@LaunchedEffect
+            if (focusResume && resumeIndex >= 0) {
+                episodeListState.scrollToItem(resumeIndex + 1)
+                withFrameNanos { }
+                runCatching { resumeFocusRequester.requestFocus() }
+            } else if (isTv) {
+                withFrameNanos { }
+                runCatching { episodesFocusRequester.requestFocus() }
             }
+            placedInitialFocus = true
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
             AppHeader(
-                title = "",
+                title = if (isLoading && seasons.isEmpty()) seriesName else "",
                 actions = {
                     AppIconButton(
                         icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -214,8 +242,11 @@ fun SeriesDetailContent(
                         .fillMaxSize()
                         .padding(horizontal = if (isExpanded) tokens.spacing.extraLarge * 2 else tokens.spacing.large)
                 ) {
-                    // Sidebar for Seasons
-                    Column(
+                    val sidebar = isTv || isExpanded
+                    val sortedSeasons = remember(seasons) {
+                        seasons.sortedWith(compareBy({ it.seasonNumber == 0 }, { it.seasonNumber }))
+                    }
+                    if (sidebar) Column(
                         modifier = Modifier
                             .width(if (isExpanded) 320.dp else 220.dp)
                             .fillMaxHeight()
@@ -229,7 +260,6 @@ fun SeriesDetailContent(
                             letterSpacing = 1.sp,
                             modifier = Modifier.padding(bottom = tokens.spacing.large, start = tokens.spacing.small)
                         )
-                        val sortedSeasons = seasons.sortedWith(compareBy({ if (it.seasonNumber == 0) 1 else 0 }, { it.seasonNumber }))
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(tokens.spacing.tiny), 
                             modifier = Modifier
@@ -247,12 +277,12 @@ fun SeriesDetailContent(
                         }
                     }
 
-                    val currentEpisodes = episodesMap[selectedSeason] ?: emptyList()
                     LazyColumn(
+                        state = episodeListState,
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(episodesFocusRequester)
-                            .focusProperties { left = seasonsFocusRequester }, 
+                            .then(if (sidebar) Modifier.focusProperties { left = seasonsFocusRequester } else Modifier),
                         verticalArrangement = Arrangement.spacedBy(tokens.spacing.large), 
                         contentPadding = PaddingValues(bottom = tokens.spacing.giant * 2)
                     ) {
@@ -260,7 +290,7 @@ fun SeriesDetailContent(
                             Column {
                                 val titleStyle = if (isTv) tokens.typography.display else tokens.typography.headline
                                 Text(
-                                    text = seriesName.uppercase(), 
+                                    text = seriesName,
                                     style = titleStyle, 
                                     color = tokens.colors.textPrimary, 
                                     fontWeight = FontWeight.Black, 
@@ -286,37 +316,42 @@ fun SeriesDetailContent(
                                     }
                                 }
                                 
-                                SeriesMetadataSection(seriesMetadata, onGenreClick, onDirectorClick)
+                                if (!sidebar) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.small)) {
+                                        items(sortedSeasons, key = { it.seasonNumber }) { season ->
+                                            FilterChip(
+                                                selected = selectedSeason == season.seasonNumber,
+                                                onClick = { onSeasonSelect(season.seasonNumber) },
+                                                label = { Text(if (season.seasonNumber == 0) stringResource(R.string.special_season_label)
+                                                    else stringResource(R.string.season_prefix, season.seasonNumber)) },
+                                            )
+                                        }
+                                    }
+                                }
+                                val primaryEpisode = currentEpisodes.getOrNull(resumeIndex) ?: currentEpisodes.firstOrNull()
+                                primaryEpisode?.let { episode ->
+                                    AppButton(
+                                        text = stringResource(if (episode.streamId == resumeEpisode) R.string.row_continue_watching else R.string.watch_now_button),
+                                        icon = Icons.Rounded.PlayArrow,
+                                        onClick = { onPlayEpisode(episode.streamId, episode.title, episode.containerExtension ?: "ts") },
+                                    )
+                                }
+                                if (focusResume && resumeEpisodeUnavailable) {
+                                    Text(stringResource(R.string.details_episode_unavailable), color = tokens.colors.textSecondary)
+                                }
 
                                 Text(
                                     text = seriesMetadata?.plot ?: stringResource(R.string.no_description), 
                                     style = tokens.typography.body, 
                                     color = tokens.colors.textSecondary, 
                                     lineHeight = 28.sp, 
-                                    modifier = Modifier.padding(vertical = tokens.spacing.large)
+                                    modifier = Modifier.padding(top = tokens.spacing.medium),
+                                    maxLines = if (showFullPlot) Int.MAX_VALUE else 3,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
-                                
-                                val castText = seriesMetadata?.cast ?: ""
-                                if (castText.isNotBlank()) {
-                                    Text(
-                                        text = stringResource(R.string.cast_label).uppercase(), 
-                                        style = tokens.typography.title, 
-                                        fontWeight = FontWeight.Black, 
-                                        color = tokens.colors.primary, 
-                                        letterSpacing = 1.sp
-                                    )
-                                    val actors = remember(castText) { rsv.squitv.shared.catalog.ContentDiscovery.people(castText) }
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(tokens.spacing.large), 
-                                        contentPadding = PaddingValues(vertical = tokens.spacing.large)
-                                    ) {
-                                        items(actors) { actor -> 
-                                            ActorAvatar(
-                                                name = actor, 
-                                                onClick = { onActorClick(actor) }, 
-                                                isExpanded = isExpanded
-                                            ) 
-                                        }
+                                if (seriesMetadata?.plot?.isNotBlank() == true) {
+                                    TextButton(onClick = { showFullPlot = !showFullPlot }) {
+                                        Text(stringResource(if (showFullPlot) R.string.details_read_less else R.string.details_read_more))
                                     }
                                 }
                             }
@@ -329,7 +364,7 @@ fun SeriesDetailContent(
                                 } 
                             }
                         } else {
-                            items(currentEpisodes) { episode ->
+                            items(currentEpisodes, key = { it.streamId }) { episode ->
                                 val progress = watchProgress[episode.streamId]
                                 val isWatched = progress != null && progress > 0.9f
                                 EpisodeCard(
@@ -341,12 +376,43 @@ fun SeriesDetailContent(
                                     progress = progress, 
                                     isWatched = isWatched,
                                     isExpanded = isExpanded, 
+                                    modifier = if (episode.streamId == resumeEpisode) Modifier.focusRequester(resumeFocusRequester) else Modifier,
                                     onClick = { onPlayEpisode(episode.streamId, episode.title, episode.containerExtension ?: "ts") }, 
                                     onDownload = { onDownloadEpisode(IptvItem(id = episode.streamId.toString(), name = episode.title, icon = rsv.squitv.shared.catalog.ContentImages.first(episode.image, seriesMetadata?.cover, cover), type = ContentType.SERIES, containerExtension = episode.containerExtension ?: "ts"), episode.seriesId, selectedSeason) }
                                 )
                             }
                         }
 
+                        if (seriesMetadata != null) {
+                            item(key = "series-metadata") {
+                                Column {
+                                    SeriesMetadataSection(seriesMetadata, onGenreClick, onDirectorClick)
+                                    val castText = seriesMetadata?.cast ?: ""
+                                    if (castText.isNotBlank()) {
+                                        Text(
+                                            text = stringResource(R.string.cast_label).uppercase(),
+                                            style = tokens.typography.title,
+                                            fontWeight = FontWeight.Black,
+                                            color = tokens.colors.primary,
+                                            letterSpacing = 1.sp
+                                        )
+                                        val actors = remember(castText) { rsv.squitv.shared.catalog.ContentDiscovery.people(castText) }
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(tokens.spacing.large),
+                                            contentPadding = PaddingValues(vertical = tokens.spacing.large)
+                                        ) {
+                                            items(actors) { actor ->
+                                                ActorAvatar(
+                                                    name = actor,
+                                                    onClick = { onActorClick(actor) },
+                                                    isExpanded = isExpanded
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (similarContent.isNotEmpty()) {
                             item {
                                 Spacer(modifier = Modifier.height(tokens.spacing.giant))
@@ -361,7 +427,7 @@ fun SeriesDetailContent(
                                     title = "",
                                     items = similarContent,
                                     watchProgress = watchProgress,
-                                    onItemClick = { item -> /* Navigate to series detail logic is in parent */ }
+                                    onItemClick = onSimilarClick,
                                 )
                             }
                         }

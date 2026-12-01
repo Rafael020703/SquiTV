@@ -253,8 +253,9 @@ internal fun VodPlayerScreen(session: VodSession, account: ServerCredentials, co
     NativePlayerLayer(controls && menu == null && nextSeconds == null, PlayerLayerPlacement.TOP, heightDp = 112,
         interactive = false) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-            listOf(Color.Black.copy(alpha = .6f), Color.Transparent))).padding(24.dp)) {
-            PlayerTitle(session.title, MaterialTheme.typography.titleLarge, palette.onSurface)
+            listOf(Color.Black.copy(alpha = .72f), Color.Transparent))).padding(horizontal = 28.dp, vertical = 16.dp)) {
+            VodPlayerHeading(if (session.series) session.catalogTitle else session.title,
+                subtitle = session.title.takeIf { session.series })
         }
     }
     NativePlayerLayer(controls && menu == null && nextSeconds == null, PlayerLayerPlacement.BOTTOM,
